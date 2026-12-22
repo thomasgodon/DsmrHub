@@ -42,6 +42,10 @@ IMeterReadingSource (serial | simulator)
 Each sink handler is gated by its own `Enabled` flag, so disabled sinks are no-ops. The KNX handler
 only enqueues values; the actual bus writes run in the background (see Sink notes).
 
+The handlers run one after the other through `IsolatingNotificationPublisher`: a sink that throws is
+logged and the remaining sinks still get the reading. That isolates failures, not slowness: the UDP
+and IoT Hub sinks still do their I/O inside the handler, so a hanging send delays the sinks after it.
+
 ## Web dashboard
 
 When `DashboardOptions:Enabled` is `true` (the default), the host binds Kestrel to

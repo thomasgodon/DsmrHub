@@ -15,4 +15,8 @@
     <ProjectReference Include="..\DsmrHub.Domain\DsmrHub.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="DsmrHub.Tests" />
+  </ItemGroup>
+
 </Project>
