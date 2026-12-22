@@ -1,9 +1,9 @@
 # DsmrHub
 
 DsmrHub reads Dutch/Belgian Smart Meter (DSMR) telegrams from a serial port (or a built-in
-simulator) and fans the parsed readings out to a configurable set of sinks: an embedded **MQTT**
-broker, a **KNX** bus, **Azure IoT Hub**, and **UDP**. It also serves an optional read-only **web
-dashboard** that shows every DSMR value live.
+simulator) and fans the parsed readings out to a configurable set of sinks: your **MQTT** broker
+(the hub is a client), a **KNX** bus, **Azure IoT Hub**, and **UDP**. It also serves an optional
+read-only **web dashboard** that shows every DSMR value live.
 
 The codebase follows a Domain-Driven Design / Clean Architecture layout: a rich domain model
 decoupled from the parsing library, an application layer of use cases and ports, an infrastructure
@@ -23,7 +23,8 @@ DsmrHub.slnx
 │                          dashboard snapshot handler.
 ├─ DsmrHub                 Web host (composition root): wiring, configuration, Worker, and the
 │                          dashboard endpoints (static page + Server-Sent Events).
-└─ DsmrHub.Tests           xUnit tests for value objects, the aggregate, and telegram mapping.
+└─ DsmrHub.Tests           xUnit tests for value objects, the aggregate, telegram mapping, and the
+                           KNX and MQTT sinks (no bus or broker needed).
 ```
 
 Dependency direction is enforced by project references: `Domain ← Application ← Infrastructure ← Host`.
@@ -39,8 +40,8 @@ IMeterReadingSource (serial | simulator)
     → INotificationHandler<MeterReadingReceived>  ×  { MQTT, KNX, IoT Hub, UDP, Dashboard }
 ```
 
-Each sink handler is gated by its own `Enabled` flag, so disabled sinks are no-ops. The KNX handler
-only enqueues values; the actual bus writes run in the background (see Sink notes).
+Each sink handler is gated by its own `Enabled` flag, so disabled sinks are no-ops. The MQTT and KNX
+handlers only hand the reading over; the actual network I/O runs in the background (see Sink notes).
 
 The handlers run one after the other through `IsolatingNotificationPublisher`: a sink that throws is
 logged and the remaining sinks still get the reading. That isolates failures, not slowness: the UDP
@@ -159,21 +160,33 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
 |--------------------|-----------------------------------------------------------------------|
 | `DsmrOptions`   | Serial port (`ComPort`, `BaudRate`, `Parity`, `StopBits`, `DataBits`, `ReceiveTimeout`) and simulator (`UseSimulator`, `SimulationRateInSeconds`). |
 | `DashboardOptions` | `Enabled` (bind the web dashboard, default `true`) and `Port` (default `8080`). |
-| `MqttOptions`   | `Enabled`, `Port`, `Username`, `Password` for the embedded broker.       |
+| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`. See the MQTT sink note. |
 | `UdpOptions`    | `Enabled`, `Host`. Values are broadcast to fixed ports 10000–10033.      |
 | `IotHubOptions` | `IotDevices[]` — DPS-provisioned devices (`IdScope`, `DeviceId`, keys, `ProvisioningUri`, `SendInterval`). The reading is sent as JSON. |
 | `KnxOptions`    | `Enabled`, `Host`, `Port`, optional `IndividualAddress` (e.g. `"1.1.1"`; leave empty to use the address the IP interface assigns to the tunnel), and `GroupAddressMapping` (capability → KNX group address). |
 
 ### Sink notes
 
-- **MQTT** publishes per-value topics under `dsmr/` (e.g. `dsmr/electricity/power-delivered`,
-  `dsmr/gas/delivered`) with real values.
+- **MQTT** connects as a client to the broker at `MqttOptions:Host` (the hub no longer runs a broker
+  of its own). `Port` defaults to `1883`, or `8883` with `UseTls`; `ClientId` defaults to
+  `TopicPrefix` (default `dsmrhub`) and must be unique on the broker. `MqttPublisher` (a hosted
+  service) owns the connection: the handler only hands over the latest reading, so a slow, dead or
+  wrongly configured broker never delays the serial ingestion or another sink. A failed connect is
+  retried after 1, 2, 4, 8, 16 and then every 30 s, with one log line per state change.
+  `<TopicPrefix>/status` carries `online` / `offline` (QoS 1, retained); `offline` is also the last
+  will, so the broker reports a hub that died.
+  With `UseTls` the broker's certificate is always checked (chain and host name). Point
+  `CaCertificatePath` at a PEM file to trust a private CA or a self-signed broker certificate;
+  `AllowUntrustedCertificates` is a last resort that encrypts without proving who the broker is.
+  A missing `Host`, an invalid `TopicPrefix` (only letters, digits, `_` and `-`) or an unreadable CA
+  file logs one error and leaves MQTT off; the rest of the hub keeps running. A password sent over
+  plain MQTT to another machine logs a warning at start.
 - **UDP** preserves the original fixed port assignments (e.g. `10015` = power delivered in kW,
   `10033` = gas delivered in m3). Every port is sent on each reading; absent values send an empty payload.
 - **KNX** `GroupAddressMapping` keys must match the capability names (`PowerDelivered`,
   `EnergyDeliveredTariff1`, `GasDelivered`, …). Byte encodings and scale factors match the bus
   expectations (power in W, energy in kWh). The running-month peak (`1-0:1.6.0`) is a power: KNX key
-  `PowerDeliveredMaxRunningMonth` (W float), MQTT `dsmr/electricity/power-delivered-max-running-month` (kW).
+  `PowerDeliveredMaxRunningMonth` (W float).
   `ElectricityTariff` (DPT 1.024, 1 = tariff 1) and `GasValvePosition` (DPT 1.001) are sent as 1-bit values.
   A requested `IndividualAddress` already held by another tunnel is logged as a warning and ignored.
   The KNX handler only queues values; `KnxBusPublisher` (a hosted service that owns the tunnel) writes

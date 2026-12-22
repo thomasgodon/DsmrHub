@@ -27,6 +27,8 @@ services:
       # DashboardOptions__Port: "8080"
 
       # --- Sinks (all disabled by default; enable as needed) ---
+      # MQTT: the hub is a client of your own broker.
       # MqttOptions__Enabled: "true"
+      # MqttOptions__Host: "mqtt.example.lan"
       # UdpOptions__Enabled: "true"
       # UdpOptions__Host: "192.168.0.255"

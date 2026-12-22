@@ -1,0 +1,281 @@
+using System.Threading.Channels;
+using DsmrHub.Domain;
+using DsmrHub.Infrastructure.Options;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace DsmrHub.Infrastructure.Mqtt;
+
+/// <summary>
+/// Owns the one connection to the user's MQTT broker and does all MQTT work on its own background
+/// loop, so nothing MQTT does can delay a telegram: the reading loop only hands over the latest reading
+/// through <see cref="Offer"/> (newest wins, no growing queue).
+/// The loop wakes on a new reading and on a 1 s tick. Each wake is one <see cref="PassAsync"/>: connect
+/// when it is time to, then publish what is due. Connect failures are retried with a back-off of 1 to
+/// 30 s. The broker learns that the hub is gone through the last will, or through the <c>offline</c>
+/// the hub publishes itself on a normal stop.
+/// </summary>
+internal sealed class MqttPublisher : BackgroundService
+{
+    /// <summary>The loop's heartbeat: how long it sleeps when no reading wakes it.</summary>
+    internal static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly ILogger<MqttPublisher> _logger;
+    private readonly MqttConfiguration _configuration;
+    private readonly IMqttConnectionFactory _connectionFactory;
+    private readonly TimeProvider _time;
+    private readonly LatestReadingSlot _slot = new();
+    private readonly ReconnectBackoff _backoff = new();
+    private readonly Channel<bool> _signal = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
+    {
+        FullMode = BoundedChannelFullMode.DropWrite,
+        SingleReader = true,
+    });
+
+    // Everything below is touched by the loop only.
+    private IMqttConnection? _connection;
+    private bool _connected;
+    private string? _lastConnectFailure;
+    private DateTimeOffset _nextConnectAttempt = DateTimeOffset.MinValue;
+    private bool _statusDue;
+
+    public MqttPublisher(
+        ILogger<MqttPublisher> logger,
+        IOptions<MqttOptions> options,
+        IOptions<DsmrOptions> dsmrOptions,
+        IMqttConnectionFactory connectionFactory,
+        TimeProvider time)
+    {
+        _logger = logger;
+        _configuration = MqttConfiguration.From(options.Value, dsmrOptions.Value.UseSimulator);
+        _connectionFactory = connectionFactory;
+        _time = time;
+    }
+
+    /// <summary>
+    /// Hands the latest reading to the MQTT output. Returns at once in every connection state, never
+    /// touches the network and never throws; a reading that was not picked up yet is replaced.
+    /// </summary>
+    public void Offer(MeterReading reading)
+    {
+        if (_configuration.IsReady is false) return;
+
+        _slot.Offer(reading, _time.GetUtcNow());
+        _signal.Writer.TryWrite(true);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        LogConfiguration();
+        if (_configuration.IsReady is false) return;
+
+        try
+        {
+            while (stoppingToken.IsCancellationRequested is false)
+            {
+                var wait = Tick;
+                try
+                {
+                    wait = await PassAsync(stoppingToken);
+                }
+                catch (Exception ex) when (stoppingToken.IsCancellationRequested is false)
+                {
+                    // Nothing in a pass may end the service: an unhandled exception in a hosted service
+                    // stops the whole hub.
+                    _logger.LogError(ex, "MQTT pass failed: {message}", ex.Message);
+                }
+
+                await WaitForWorkAsync(wait, stoppingToken);
+            }
+        }
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
+        {
+            // Host is stopping.
+        }
+        finally
+        {
+            await ShutdownAsync();
+        }
+    }
+
+    /// <summary>Logs, once, why MQTT is off or what the user should know about the way it is on.</summary>
+    internal void LogConfiguration()
+    {
+        if (_configuration.State == MqttConfigurationState.NotConfigured)
+        {
+            _logger.LogError("MQTT is enabled but not usable, the hub runs without it: {error}", _configuration.Error);
+            return;
+        }
+
+        foreach (var warning in _configuration.Warnings)
+        {
+            _logger.LogWarning("{warning}", warning);
+        }
+    }
+
+    /// <summary>
+    /// One pass of the loop: connect when it is time to, then publish what is due. Returns how long the
+    /// loop may sleep when no reading wakes it earlier.
+    /// </summary>
+    internal async Task<TimeSpan> PassAsync(CancellationToken cancellationToken)
+    {
+        if (_configuration.IsReady is false) return Tick;
+
+        var now = _time.GetUtcNow();
+        _connection ??= _connectionFactory.Create(_configuration);
+
+        if (_connection.IsConnected is false)
+        {
+            if (_connected)
+            {
+                _logger.LogWarning("Connection to MQTT broker {host}:{port} lost", _configuration.Host, _configuration.Port);
+                MarkDisconnected(now);
+            }
+
+            if (now < _nextConnectAttempt) return Tick;
+            if (await TryConnectAsync(cancellationToken) is false) return Tick;
+        }
+
+        try
+        {
+            await PublishDueAsync(cancellationToken);
+        }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested is false)
+        {
+            // A publish that fails or is not acknowledged in time: treat the connection as gone, so that
+            // everything is sent again after the reconnect.
+            _logger.LogWarning("Publishing to MQTT broker {host}:{port} failed, reconnecting: {reason}", _configuration.Host, _configuration.Port, Describe(ex));
+            MarkDisconnected(_time.GetUtcNow());
+            await DisconnectQuietlyAsync();
+        }
+
+        return Tick;
+    }
+
+    private async Task<bool> TryConnectAsync(CancellationToken cancellationToken)
+    {
+        var topics = _configuration.Topics;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ConnectTimeout);
+
+            await _connection!.ConnectAsync(new MqttMessage(topics.Status, MqttTopics.Offline, Qos: 1, Retain: true), timeout.Token);
+        }
+        catch (Exception ex) when (cancellationToken.IsCancellationRequested is false)
+        {
+            // One line per state change, not one per attempt: log again only when the reason differs.
+            var reason = Describe(ex);
+            if (reason != _lastConnectFailure)
+            {
+                _lastConnectFailure = reason;
+                _logger.LogWarning(
+                    "Could not connect to MQTT broker {host}:{port}: {reason}. Retrying with a back-off of {initial} to {maximum} s",
+                    _configuration.Host, _configuration.Port, reason, ReconnectBackoff.Initial.TotalSeconds, ReconnectBackoff.Maximum.TotalSeconds);
+            }
+
+            _nextConnectAttempt = _time.GetUtcNow() + _backoff.Next();
+            await DisconnectQuietlyAsync();
+            return false;
+        }
+
+        _connected = true;
+        _lastConnectFailure = null;
+        _backoff.Reset();
+        _statusDue = true;
+        _logger.LogInformation("Connected to MQTT broker {host}:{port} as {clientId}", _configuration.Host, _configuration.Port, _configuration.ClientId);
+        return true;
+    }
+
+    /// <summary>Publishes whatever is due, in the contract's order. Throws when the broker does not take it.</summary>
+    private async Task PublishDueAsync(CancellationToken cancellationToken)
+    {
+        var topics = _configuration.Topics;
+
+        if (_statusDue)
+        {
+            await _connection!.PublishAsync(new MqttMessage(topics.Status, MqttTopics.Online, Qos: 1, Retain: true), cancellationToken);
+            _statusDue = false;
+        }
+    }
+
+    private void MarkDisconnected(DateTimeOffset now)
+    {
+        _connected = false;
+        _nextConnectAttempt = now + _backoff.Next();
+    }
+
+    /// <summary>On a normal stop: say <c>offline</c> ourselves (a broker sends no will after a clean disconnect), then disconnect.</summary>
+    private async Task ShutdownAsync()
+    {
+        var connection = _connection;
+        if (connection is null) return;
+        _connection = null;
+
+        try
+        {
+            if (_connected && connection.IsConnected)
+            {
+                using var timeout = new CancellationTokenSource(StopTimeout);
+                await connection.PublishAsync(new MqttMessage(_configuration.Topics.Status, MqttTopics.Offline, Qos: 1, Retain: true), timeout.Token);
+                await connection.DisconnectAsync(timeout.Token);
+                _logger.LogInformation("Disconnected from MQTT broker {host}:{port}", _configuration.Host, _configuration.Port);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Error while disconnecting from MQTT broker {host}:{port}: {reason}", _configuration.Host, _configuration.Port, Describe(ex));
+        }
+        finally
+        {
+            _connected = false;
+            await connection.DisposeAsync();
+        }
+    }
+
+    private async Task DisconnectQuietlyAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(StopTimeout);
+            await _connection!.DisconnectAsync(timeout.Token);
+        }
+        catch
+        {
+            // Already gone.
+        }
+    }
+
+    /// <summary>Sleeps until a reading comes in or <paramref name="wait"/> has passed.</summary>
+    private async Task WaitForWorkAsync(TimeSpan wait, CancellationToken stoppingToken)
+    {
+        using var tick = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        tick.CancelAfter(wait);
+        try
+        {
+            await _signal.Reader.ReadAsync(tick.Token);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested is false)
+        {
+            // The tick.
+        }
+    }
+
+    /// <summary>
+    /// The reason to log. The MQTT library wraps the real cause ("connection refused") in a generic
+    /// "error while connecting", so take the innermost exception; the connection's own refusals
+    /// (certificate, connect result) already say what is wrong.
+    /// </summary>
+    private static string Describe(Exception ex)
+    {
+        var cause = ex is InvalidOperationException ? ex : ex.GetBaseException();
+
+        return cause is OperationCanceledException or TimeoutException
+            ? $"no answer within {ConnectTimeout.TotalSeconds} s"
+            : cause.Message.TrimEnd('.', ' ');
+    }
+}

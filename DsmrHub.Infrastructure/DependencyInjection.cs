@@ -11,6 +11,7 @@ using DsmrHub.Infrastructure.Udp;
 using MediatR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace DsmrHub.Infrastructure;
@@ -42,9 +43,14 @@ public static class DependencyInjection
         });
 
         // Sinks
-        services.AddSingleton<IMqttBroker, MqttBroker>();
         services.AddSingleton<IIotHubDevicesService, IotHubDevicesService>();
 
+        // MQTT: the handler only hands over the latest reading; the publisher owns the connection to the
+        // user's broker and does all MQTT work on its own background loop.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<IMqttConnectionFactory, MqttNetConnectionFactory>();
+        services.AddSingleton<MqttPublisher>();
+        services.AddHostedService(sp => sp.GetRequiredService<MqttPublisher>());
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, MqttMeterReadingHandler>();
         // KNX: the handler only queues values; the publisher writes them on its own background loop.
         services.AddSingleton<KnxBusPublisher>();
