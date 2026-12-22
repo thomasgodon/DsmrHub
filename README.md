@@ -268,7 +268,7 @@ value**; it is never replaced by `0`. Numbers are exact decimals without trailin
 | `power_delivered`, `power_returned` | W | power taken from / fed into the grid right now | on |
 | `power_delivered_current_avg` | W | average demand of the running quarter hour | on |
 | `power_delivered_max_running_month` | W | highest quarter-hour demand of this month | on |
-| `power_delivered_max_running_month_timestamp` | | when that peak occurred (ISO 8601 with offset) | off |
+| `power_delivered_max_running_month_timestamp` | | when that peak occurred (ISO 8601 with offset) | on |
 | `voltage_l1`, `voltage_l2`, `voltage_l3` | V | voltage per phase | on |
 | `current_l1`, `current_l2`, `current_l3` | A | current per phase | on |
 | `power_delivered_l1`, `_l2`, `_l3` | W | power taken from the grid per phase | off |

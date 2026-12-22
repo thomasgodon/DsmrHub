@@ -95,8 +95,7 @@ public class DiscoveryBuilderTests
                 "power_delivered_max_running_month_timestamp": {
                   "p": "sensor", "unique_id": "dsmrhub_meter_power_delivered_max_running_month_timestamp", "name": "Peak demand this month time",
                   "device_class": "timestamp",
-                  "value_template": "{{ value_json.power_delivered_max_running_month_timestamp }}",
-                  "enabled_by_default": false
+                  "value_template": "{{ value_json.power_delivered_max_running_month_timestamp }}"
                 },
                 "voltage_l1": {
                   "p": "sensor", "unique_id": "dsmrhub_meter_voltage_l1", "name": "Voltage L1",
@@ -274,6 +273,7 @@ public class DiscoveryBuilderTests
             "energy_delivered_tariff1", "energy_delivered_tariff2", "energy_returned_tariff1", "energy_returned_tariff2",
             "electricity_tariff",
             "power_delivered", "power_returned", "power_delivered_current_avg", "power_delivered_max_running_month",
+            "power_delivered_max_running_month_timestamp",
             "voltage_l1", "voltage_l2", "voltage_l3", "current_l1", "current_l2", "current_l3",
             "gas_delivered", "water_delivered",
         ];

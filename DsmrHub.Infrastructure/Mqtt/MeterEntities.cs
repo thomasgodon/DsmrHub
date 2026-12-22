@@ -93,7 +93,7 @@ internal static class MeterEntities
             new()
             {
                 Key = "power_delivered_max_running_month_timestamp", Name = "Peak demand this month time",
-                DeviceClass = "timestamp", EnabledByDefault = false,
+                DeviceClass = "timestamp",
                 Read = r => r.Electricity.PowerDeliveredMaxRunningMonthTimestamp is { } at ? Iso8601(at) : null,
             },
         };
