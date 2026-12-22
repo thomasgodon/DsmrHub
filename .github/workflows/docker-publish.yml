@@ -52,6 +52,6 @@ jobs:
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        # Stamped into the hub and reported in MQTT discovery: "2.0.0" for tag v2.0.0, "unstable" for main.
+        # Stamped into the hub and reported in MQTT discovery: "3.0.0" for tag v3.0.0, "unstable" for main.
         build-args: |
           HUB_VERSION=${{ steps.meta.outputs.version }}

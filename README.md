@@ -6,7 +6,7 @@ simulator) and fans the parsed readings out to a configurable set of sinks: your
 **Azure IoT Hub**, and **UDP**. It also serves an optional read-only **web dashboard** that shows
 every DSMR value live.
 
-Coming from 1.x? The MQTT output changed completely in 2.0.0: see [Upgrading from 1.x](#upgrading-from-1x).
+Coming from 2.x? The MQTT output changed completely in 3.0.0: see [Upgrading from 2.x](#upgrading-from-2x).
 
 The codebase follows a Domain-Driven Design / Clean Architecture layout: a rich domain model
 decoupled from the parsing library, an application layer of use cases and ports, an infrastructure
@@ -154,17 +154,17 @@ pushes it to `ghcr.io/thomasgodon/dsmrhub`:
 | A release, i.e. a pushed `vX.Y.Z` tag     | full version, `major.minor`, `major`, and `latest` |
 
 `latest` therefore always points at the newest release; use `unstable` to run the current
-state of `main`. Pin the major version (`ghcr.io/thomasgodon/dsmrhub:2`) to get fixes and features
+state of `main`. Pin the major version (`ghcr.io/thomasgodon/dsmrhub:3`) to get fixes and features
 without breaking changes. Create a release from the GitHub UI (with a new `vX.Y.Z` tag) or push the
 tag:
 
 ```pwsh
-git tag v2.0.0
-git push origin v2.0.0
+git tag v3.0.0
+git push origin v3.0.0
 ```
 
 The workflow passes the version to the image build (`--build-arg HUB_VERSION=…`, see the `Dockerfile`),
-and the hub reports it to Home Assistant in MQTT discovery: `2.0.0` for tag `v2.0.0`, `unstable` for
+and the hub reports it to Home Assistant in MQTT discovery: `3.0.0` for tag `v3.0.0`, `unstable` for
 a build of `main`, `0.0.0-dev` for a local build.
 
 The **Integration Tests** workflow (`.github/workflows/integration-tests.yml`) restores, builds
@@ -349,7 +349,7 @@ hub reaches the host through `host.docker.internal`.
 ```yaml
 services:
   dsmrhub:
-    image: ghcr.io/thomasgodon/dsmrhub:2
+    image: ghcr.io/thomasgodon/dsmrhub:3
     container_name: dsmrhub
     restart: unless-stopped
     devices:
@@ -379,7 +379,7 @@ TLS-terminating reverse proxy.
 ```yaml
 services:
   dsmrhub:
-    image: ghcr.io/thomasgodon/dsmrhub:2
+    image: ghcr.io/thomasgodon/dsmrhub:3
     container_name: dsmrhub
     restart: unless-stopped
     devices:
@@ -464,12 +464,12 @@ a few differences in behaviour:
 | A value the meter does not deliver | never sent | `null` in the state, no entity |
 | Extra values | none | water, voltage sags and swells, power-failure counts, breaker state, limiter and fuse thresholds, time of the monthly peak |
 
-## Upgrading from 1.x
+## Upgrading from 2.x
 
-2.0.0 replaces the MQTT output. Nothing else changed: the KNX, UDP and IoT Hub outputs and their
+3.0.0 replaces the MQTT output. Nothing else changed: the KNX, UDP and IoT Hub outputs and their
 options, the dashboard, and the serial and simulator options are as they were.
 
-| Area | 1.x | 2.0.0 |
+| Area | 2.x | 3.0.0 |
 |---|---|---|
 | Broker | the hub runs its own on `MqttOptions:Port` | the hub is a client; you bring the broker |
 | `MqttOptions:Host` | did not exist | required |
