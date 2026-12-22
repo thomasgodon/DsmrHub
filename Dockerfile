@@ -18,8 +18,10 @@ COPY . .
 
 # The version the hub reports about itself (MQTT discovery: origin "sw"). The release workflow passes
 # the version of the tag; a local `docker build` without it is recognisably not a release.
-ARG VERSION=0.0.0-dev
-RUN dotnet publish DsmrHub/DsmrHub.csproj -c Release -o /app/publish -p:InformationalVersion=$VERSION
+# Not named VERSION: a build argument is an environment variable during RUN, MSBuild reads those as
+# properties, and `Version=unstable` (a build of main) is not a version NuGet can restore with.
+ARG HUB_VERSION=0.0.0-dev
+RUN dotnet publish DsmrHub/DsmrHub.csproj -c Release -o /app/publish -p:InformationalVersion=$HUB_VERSION
 
 # ---- Runtime stage ----
 # The aspnet image (not the smaller runtime image) is required: DsmrHub uses Microsoft.NET.Sdk.Web,

@@ -163,7 +163,7 @@ git tag v2.0.0
 git push origin v2.0.0
 ```
 
-The workflow passes the version to the image build (`--build-arg VERSION=…`, see the `Dockerfile`),
+The workflow passes the version to the image build (`--build-arg HUB_VERSION=…`, see the `Dockerfile`),
 and the hub reports it to Home Assistant in MQTT discovery: `2.0.0` for tag `v2.0.0`, `unstable` for
 a build of `main`, `0.0.0-dev` for a local build.
 
