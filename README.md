@@ -16,13 +16,13 @@ layer of adapters, and a thin host. Readings are dispatched to the sinks as a do
 DsmrHub.slnx
 ├─ DsmrHub.Domain          Entities, value objects, domain events. No external dependencies
 │                          (except MediatR.Contracts for the notification marker).
-├─ DsmrHub.Application     Ports (ITelegramParser, IMeterReadingSource) and the
+├─ DsmrHub.Application     Ports (ITelegramParser, IMeterReadingSource, IOutputStatusProvider) and the
 │                          TelegramIngestionService use case. Depends only on Domain + MediatR.
 ├─ DsmrHub.Infrastructure  Adapters: in-house DSMR/e-MUCS P1 parser, serial + simulator sources, and one
 │                          MediatR notification handler per sink (MQTT, KNX, IoT Hub, UDP) plus the
 │                          dashboard snapshot handler.
 ├─ DsmrHub                 Web host (composition root): wiring, configuration, Worker, and the
-│                          dashboard endpoints (static page + Server-Sent Events).
+│                          dashboard endpoints (static page, Server-Sent Events, output status).
 └─ DsmrHub.Tests           xUnit tests for value objects, the aggregate, telegram mapping, and the
                            KNX and MQTT sinks (no bus or broker needed).
 ```
@@ -60,6 +60,17 @@ The dashboard's `MeterReadingDashboardHandler` projects each reading to a `Dashb
 pushes it as JSON over **Server-Sent Events** (`/events`); the page updates on every telegram with no
 polling. When `DashboardOptions:Enabled` is `false`, no HTTP port is bound and the host behaves like a
 plain worker.
+
+A pill in the header shows the MQTT output: **disabled**, **not configured** (enabled, but an option
+is missing or wrong), **connecting** or **connected**; its tooltip has the broker's host and port and
+the time of the last state publish. The page asks `GET /api/status` every 3 s for it, so it follows
+the broker within a few seconds also while the meter is silent. The response carries host and port,
+never the user name or the password:
+
+```json
+{ "outputs": [ { "name": "mqtt", "state": "connected", "enabled": true, "connected": true,
+                 "host": "mqtt.example.lan", "port": 8883, "lastPublish": "2026-12-22T19:40:20+00:00" } ] }
+```
 
 ## Domain model
 

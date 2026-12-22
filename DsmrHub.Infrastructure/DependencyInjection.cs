@@ -1,4 +1,5 @@
 using DsmrHub.Application.Abstractions;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Application.Dashboard.Options;
 using DsmrHub.Domain.Events;
 using DsmrHub.Infrastructure.Dashboard;
@@ -51,6 +52,7 @@ public static class DependencyInjection
         services.AddSingleton<IMqttConnectionFactory, MqttNetConnectionFactory>();
         services.AddSingleton<MqttPublisher>();
         services.AddHostedService(sp => sp.GetRequiredService<MqttPublisher>());
+        services.AddSingleton<IOutputStatusProvider>(sp => sp.GetRequiredService<MqttPublisher>());
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, MqttMeterReadingHandler>();
         // KNX: the handler only queues values; the publisher writes them on its own background loop.
         services.AddSingleton<KnxBusPublisher>();

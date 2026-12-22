@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Domain;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Extensions.Hosting;
@@ -20,8 +21,10 @@ namespace DsmrHub.Infrastructure.Mqtt;
 /// with a back-off of 1 to 30 s. The broker learns that the hub is gone through the last will, or
 /// through the <c>offline</c> the hub publishes itself on a normal stop.
 /// </summary>
-internal sealed class MqttPublisher : BackgroundService
+internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
 {
+    public const string OutputName = "mqtt";
+
     /// <summary>The loop's heartbeat: how long it sleeps when no reading wakes it.</summary>
     internal static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
 
@@ -44,6 +47,9 @@ internal sealed class MqttPublisher : BackgroundService
 
     // Set by the MQTT library's thread when Home Assistant's birth message arrives; taken by the loop.
     private int _birthReceived;
+
+    // What the dashboard shows. Replaced as a whole by the loop, read by HTTP requests.
+    private volatile OutputStatus _status;
 
     // Everything below is touched by the loop only.
     private IMqttConnection? _connection;
@@ -94,7 +100,27 @@ internal sealed class MqttPublisher : BackgroundService
         _time = time;
         _version = version;
         _birthDelay = birthDelay;
+        _status = StatusFor(_configuration.State switch
+        {
+            MqttConfigurationState.Disabled => OutputStates.Disabled,
+            MqttConfigurationState.NotConfigured => OutputStates.NotConfigured,
+            _ => OutputStates.Connecting,
+        });
     }
+
+    /// <summary>For the dashboard: enabled, connected, where to, and when the state was last published.</summary>
+    public OutputStatus GetStatus() => _status;
+
+    private void Report(string state) => _status = StatusFor(state);
+
+    private OutputStatus StatusFor(string state) => new(
+        OutputName,
+        state,
+        Enabled: _configuration.Options.Enabled,
+        Connected: state == OutputStates.Connected,
+        Host: _configuration.Host,
+        Port: _configuration.Host is null ? null : _configuration.Port,
+        LastPublish: _lastStateAt);
 
     /// <summary>
     /// Hands the latest reading to the MQTT output. Returns at once in every connection state, never
@@ -312,6 +338,7 @@ internal sealed class MqttPublisher : BackgroundService
         _discoveryDue = _configuration.Options.DiscoveryEnabled;
         _availabilityDue = true;
         _stateDue = true;
+        Report(OutputStates.Connected);
         _logger.LogInformation("Connected to MQTT broker {host}:{port} as {clientId}", _configuration.Host, _configuration.Port, _configuration.ClientId);
         return true;
     }
@@ -371,6 +398,7 @@ internal sealed class MqttPublisher : BackgroundService
             _lastStateJson = _stateJson;
             _lastStateAt = now;
             _stateDue = false;
+            Report(OutputStates.Connected);
         }
 
         async Task PublishStatusAsync()
@@ -394,6 +422,7 @@ internal sealed class MqttPublisher : BackgroundService
     {
         _connected = false;
         _nextConnectAttempt = now + _backoff.Next();
+        Report(OutputStates.Connecting);
     }
 
     /// <summary>On a normal stop: say <c>offline</c> ourselves (a broker sends no will after a clean disconnect), then disconnect.</summary>
@@ -421,6 +450,7 @@ internal sealed class MqttPublisher : BackgroundService
         finally
         {
             _connected = false;
+            Report(OutputStates.Connecting);
             await connection.DisposeAsync();
         }
     }

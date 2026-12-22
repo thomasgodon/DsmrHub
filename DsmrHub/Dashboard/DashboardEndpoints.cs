@@ -6,8 +6,9 @@ namespace DsmrHub.Dashboard;
 public static class DashboardEndpoints
 {
     /// <summary>
-    /// Serves the single-page dashboard (wwwroot/index.html) and a Server-Sent Events stream that
-    /// pushes the latest <see cref="DashboardSnapshot"/> JSON to connected browsers on every reading.
+    /// Serves the single-page dashboard (wwwroot/index.html), a Server-Sent Events stream that pushes
+    /// the latest <see cref="DashboardSnapshot"/> JSON to connected browsers on every reading, and
+    /// <c>/api/status</c> with the state of the outputs.
     /// </summary>
     public static WebApplication MapDashboard(this WebApplication app)
     {
@@ -43,6 +44,15 @@ public static class DashboardEndpoints
                     // Client disconnected — normal SSE teardown.
                 }
             }
+        });
+
+        // How the outputs are doing (today: MQTT). Asked by the page every few seconds, because snapshots
+        // only arrive with a telegram and this must stay correct while the meter is silent.
+        // Carries host and port, never a user name or a password.
+        app.MapGet("/api/status", (HttpContext context, IEnumerable<IOutputStatusProvider> outputs) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Json(new { outputs = outputs.Select(output => output.GetStatus()) });
         });
 
         return app;
