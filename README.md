@@ -160,7 +160,7 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
 |--------------------|-----------------------------------------------------------------------|
 | `DsmrOptions`   | Serial port (`ComPort`, `BaudRate`, `Parity`, `StopBits`, `DataBits`, `ReceiveTimeout`) and simulator (`UseSimulator`, `SimulationRateInSeconds`). |
 | `DashboardOptions` | `Enabled` (bind the web dashboard, default `true`) and `Port` (default `8080`). |
-| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`, `MinPublishInterval`, `HeartbeatInterval`. See the MQTT sink note. |
+| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`, `DiscoveryEnabled`, `DiscoveryPrefix`, `MinPublishInterval`, `HeartbeatInterval`. See the MQTT sink note. |
 | `UdpOptions`    | `Enabled`, `Host`. Values are broadcast to fixed ports 10000–10033.      |
 | `IotHubOptions` | `IotDevices[]` — DPS-provisioned devices (`IdScope`, `DeviceId`, keys, `ProvisioningUri`, `SendInterval`). The reading is sent as JSON. |
 | `KnxOptions`    | `Enabled`, `Host`, `Port`, optional `IndividualAddress` (e.g. `"1.1.1"`; leave empty to use the address the IP interface assigns to the tunnel), and `GroupAddressMapping` (capability → KNX group address). |
@@ -182,6 +182,12 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
   deliver. It is published when it differs from the last one sent, at most once per
   `MinPublishInterval` (default 1 s) and at least once per `HeartbeatInterval` (default 1 min);
   nothing is published to it while the meter is offline.
+  With `DiscoveryEnabled` (default `true`) the hub announces the meter to Home Assistant with one
+  device-based discovery message on `<DiscoveryPrefix>/device/<TopicPrefix>_meter/config` (QoS 1, not
+  retained): one device with an entity per value the meter actually delivers, with units, device
+  classes and state classes. It is sent once the first telegram is in, after every reconnect, when a
+  value shows up for the first time, and 1 to 5 s after Home Assistant's birth message
+  (`<DiscoveryPrefix>/status` = `online`, the hub's only subscription).
   With `UseTls` the broker's certificate is always checked (chain and host name). Point
   `CaCertificatePath` at a PEM file to trust a private CA or a self-signed broker certificate;
   `AllowUntrustedCertificates` is a last resort that encrypts without proving who the broker is.

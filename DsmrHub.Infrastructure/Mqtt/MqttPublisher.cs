@@ -13,11 +13,12 @@ namespace DsmrHub.Infrastructure.Mqtt;
 /// through <see cref="Offer"/> (newest wins, no growing queue).
 /// The loop wakes on a new reading and on a 1 s tick. Each wake is one <see cref="PassAsync"/>: take
 /// in the newest reading, connect when it is time to, then publish what is due, in this order: the
-/// hub's status, the meter's availability, the state JSON. What is due and when is decided by plain
-/// classes (<see cref="SourceAvailability"/>, <see cref="StatePublishPolicy"/>); this class only strings
-/// them together. Connect failures are retried with a back-off of 1 to 30 s. The broker learns that the
-/// hub is gone through the last will, or through the <c>offline</c> the hub publishes itself on a
-/// normal stop.
+/// hub's status, Home Assistant discovery, the meter's availability, the state JSON. What is due and
+/// what it looks like is decided by plain classes (<see cref="SourceAvailability"/>,
+/// <see cref="StatePublishPolicy"/>, <see cref="AnnouncedKeys"/>, <see cref="MeterStateBuilder"/>,
+/// <see cref="DiscoveryBuilder"/>); this class only strings them together. Connect failures are retried
+/// with a back-off of 1 to 30 s. The broker learns that the hub is gone through the last will, or
+/// through the <c>offline</c> the hub publishes itself on a normal stop.
 /// </summary>
 internal sealed class MqttPublisher : BackgroundService
 {
@@ -31,6 +32,8 @@ internal sealed class MqttPublisher : BackgroundService
     private readonly MqttConfiguration _configuration;
     private readonly IMqttConnectionFactory _connectionFactory;
     private readonly TimeProvider _time;
+    private readonly string _version;
+    private readonly Func<TimeSpan> _birthDelay;
     private readonly LatestReadingSlot _slot = new();
     private readonly ReconnectBackoff _backoff = new();
     private readonly Channel<bool> _signal = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
@@ -39,6 +42,9 @@ internal sealed class MqttPublisher : BackgroundService
         SingleReader = true,
     });
 
+    // Set by the MQTT library's thread when Home Assistant's birth message arrives; taken by the loop.
+    private int _birthReceived;
+
     // Everything below is touched by the loop only.
     private IMqttConnection? _connection;
     private bool _connected;
@@ -46,13 +52,18 @@ internal sealed class MqttPublisher : BackgroundService
     private DateTimeOffset _nextConnectAttempt = DateTimeOffset.MinValue;
 
     private readonly SourceAvailability _availability = new();
+    private readonly AnnouncedKeys _announced = new();
     private ReceivedReading? _latest;
+    private MeterDeviceInfo? _device;
     private string? _stateJson;
     private string? _lastStateJson;
     private DateTimeOffset? _lastStateAt;
+    private DateTimeOffset? _birthResendAt;
 
     // What still has to go out. Set after a connect and when something changed; cleared once sent.
     private bool _statusDue;
+    private bool _subscriptionDue;
+    private bool _discoveryDue;
     private bool _availabilityDue;
     private bool _stateDue;
 
@@ -62,11 +73,27 @@ internal sealed class MqttPublisher : BackgroundService
         IOptions<DsmrOptions> dsmrOptions,
         IMqttConnectionFactory connectionFactory,
         TimeProvider time)
+        : this(logger, options, dsmrOptions, connectionFactory, time, HubVersion.Current, RandomBirthDelay)
+    {
+    }
+
+    /// <param name="version">Reported in discovery as the origin's software version.</param>
+    /// <param name="birthDelay">How long to wait after Home Assistant's birth message before sending discovery again.</param>
+    internal MqttPublisher(
+        ILogger<MqttPublisher> logger,
+        IOptions<MqttOptions> options,
+        IOptions<DsmrOptions> dsmrOptions,
+        IMqttConnectionFactory connectionFactory,
+        TimeProvider time,
+        string version,
+        Func<TimeSpan> birthDelay)
     {
         _logger = logger;
         _configuration = MqttConfiguration.From(options.Value, dsmrOptions.Value.UseSimulator);
         _connectionFactory = connectionFactory;
         _time = time;
+        _version = version;
+        _birthDelay = birthDelay;
     }
 
     /// <summary>
@@ -131,17 +158,22 @@ internal sealed class MqttPublisher : BackgroundService
     }
 
     /// <summary>
-    /// One pass of the loop: connect when it is time to, then publish what is due. Returns how long the
-    /// loop may sleep when no reading wakes it earlier.
+    /// One pass of the loop: take in the newest reading, connect when it is time to, then publish what
+    /// is due. Returns how long the loop may sleep when no reading wakes it earlier.
     /// </summary>
     internal async Task<TimeSpan> PassAsync(CancellationToken cancellationToken)
     {
         if (_configuration.IsReady is false) return Tick;
 
         var now = _time.GetUtcNow();
-        _connection ??= _connectionFactory.Create(_configuration);
+        if (_connection is null)
+        {
+            _connection = _connectionFactory.Create(_configuration);
+            _connection.MessageReceived += OnMessageReceived;
+        }
 
-        // Readings are taken in also while the broker is away, so the source's availability stays right.
+        // Readings are taken in also while the broker is away, so the source's availability and the
+        // set of announced entities stay right.
         Absorb(now);
 
         if (_connection.IsConnected is false)
@@ -173,13 +205,27 @@ internal sealed class MqttPublisher : BackgroundService
         return NextWake(now);
     }
 
-    /// <summary>Takes the newest reading out of the slot and works out whether the source is online.</summary>
+    /// <summary>
+    /// Takes the newest reading out of the slot and works out what follows from it: whether the source
+    /// is online, and whether discovery has something new to say.
+    /// </summary>
     private void Absorb(DateTimeOffset now)
     {
         if (_slot.Take() is { } received)
         {
             _latest = received;
             _stateJson = MeterStateBuilder.Build(received.Reading);
+
+            // A value that shows up for the first time (a gas meter is added, the first telegram was
+            // incomplete) is a new entity; a changed serial or model is new device information.
+            if (_announced.Observe(received.Reading)) _discoveryDue = true;
+
+            var device = MeterDeviceInfo.From(received.Reading).MergedWith(_device);
+            if (device != _device)
+            {
+                _device = device;
+                _discoveryDue = true;
+            }
         }
 
         if (_availability.Update(_latest?.ReceivedAt, now))
@@ -189,18 +235,43 @@ internal sealed class MqttPublisher : BackgroundService
             // Back online: the state goes out at once, not at the next change or heartbeat.
             if (_availability.IsOnline) _stateDue = true;
         }
+
+        // Home Assistant (re)started: send discovery again, a little later so that not every device
+        // on the broker answers in the same instant.
+        if (Interlocked.Exchange(ref _birthReceived, 0) == 1)
+        {
+            _birthResendAt ??= now + _birthDelay();
+        }
+
+        if (_birthResendAt is { } resendAt && now >= resendAt)
+        {
+            _birthResendAt = null;
+            _discoveryDue = true;
+        }
     }
 
     /// <summary>
-    /// A changed state that had to wait for the minimum interval goes out as soon as that allows, with
-    /// the newest values, instead of at the next tick.
+    /// The loop normally sleeps one tick. It comes back sooner for a changed state that had to wait for
+    /// the minimum interval (so the newest values go out as soon as that allows) and for a discovery
+    /// that is scheduled after a birth message.
     /// </summary>
     private TimeSpan NextWake(DateTimeOffset now)
     {
-        if (_availability.IsOnline is false || _stateJson is null || _stateJson == _lastStateJson) return Tick;
+        var wait = Tick;
 
-        var wait = StatePublishPolicy.WaitForMinInterval(_lastStateAt, now, _configuration.Options.MinPublishInterval);
-        return wait > TimeSpan.Zero && wait < Tick ? wait : Tick;
+        if (_availability.IsOnline && _stateJson is not null && _stateJson != _lastStateJson)
+        {
+            Sooner(StatePublishPolicy.WaitForMinInterval(_lastStateAt, now, _configuration.Options.MinPublishInterval));
+        }
+
+        if (_birthResendAt is { } resendAt) Sooner(resendAt - now);
+
+        return wait;
+
+        void Sooner(TimeSpan candidate)
+        {
+            if (candidate > TimeSpan.Zero && candidate < wait) wait = candidate;
+        }
     }
 
     private async Task<bool> TryConnectAsync(CancellationToken cancellationToken)
@@ -234,8 +305,11 @@ internal sealed class MqttPublisher : BackgroundService
         _lastConnectFailure = null;
         _backoff.Reset();
 
-        // After every connect: status, availability, and the state when the source is online.
+        // After every connect: status, discovery, availability, and the state when the source is online.
+        // The session is clean, so the subscription has to be made again as well.
         _statusDue = true;
+        _subscriptionDue = _configuration.Options.DiscoveryEnabled;
+        _discoveryDue = _configuration.Options.DiscoveryEnabled;
         _availabilityDue = true;
         _stateDue = true;
         _logger.LogInformation("Connected to MQTT broker {host}:{port} as {clientId}", _configuration.Host, _configuration.Port, _configuration.ClientId);
@@ -245,19 +319,43 @@ internal sealed class MqttPublisher : BackgroundService
     /// <summary>Publishes whatever is due, in the contract's order. Throws when the broker does not take it.</summary>
     private async Task PublishDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
+        var connection = _connection!;
         var topics = _configuration.Topics;
         var options = _configuration.Options;
+        var statusSent = false;
 
         if (_statusDue)
         {
-            await _connection!.PublishAsync(new MqttMessage(topics.Status, MqttTopics.Online, Qos: 1, Retain: true), cancellationToken);
+            await PublishStatusAsync();
             _statusDue = false;
+        }
+
+        if (_subscriptionDue)
+        {
+            // The hub's only subscription: Home Assistant's birth message.
+            await connection.SubscribeAsync(topics.DiscoveryStatus, qos: 1, cancellationToken);
+            _subscriptionDue = false;
+        }
+
+        // Discovery waits for the first reading: serial, model and the entities to announce are known
+        // only then. Not retained: retained discovery brings deleted entities back.
+        if (options.DiscoveryEnabled && _discoveryDue && _device is not null && _announced.Count > 0)
+        {
+            var payload = DiscoveryBuilder.Build(topics, _device, _version, _announced.Keys);
+            await connection.PublishAsync(new MqttMessage(topics.Discovery, payload, Qos: 1, Retain: false), cancellationToken);
+            _discoveryDue = false;
+
+            // After every discovery message: status, availability and state again, for the entities
+            // Home Assistant has just created.
+            if (statusSent is false) await PublishStatusAsync();
+            _availabilityDue = true;
+            _stateDue = true;
         }
 
         if (_availabilityDue)
         {
             var payload = _availability.IsOnline ? MqttTopics.Online : MqttTopics.Offline;
-            await _connection!.PublishAsync(new MqttMessage(topics.Availability, payload, Qos: 1, Retain: true), cancellationToken);
+            await connection.PublishAsync(new MqttMessage(topics.Availability, payload, Qos: 1, Retain: true), cancellationToken);
             _availabilityDue = false;
         }
 
@@ -269,11 +367,27 @@ internal sealed class MqttPublisher : BackgroundService
             _stateJson, _lastStateJson, _lastStateAt, sourceOnline: true, now, options.MinPublishInterval, options.HeartbeatInterval);
         if (due)
         {
-            await _connection!.PublishAsync(new MqttMessage(topics.State, _stateJson, Qos: 0, Retain: true), cancellationToken);
+            await connection.PublishAsync(new MqttMessage(topics.State, _stateJson, Qos: 0, Retain: true), cancellationToken);
             _lastStateJson = _stateJson;
             _lastStateAt = now;
             _stateDue = false;
         }
+
+        async Task PublishStatusAsync()
+        {
+            await connection.PublishAsync(new MqttMessage(topics.Status, MqttTopics.Online, Qos: 1, Retain: true), cancellationToken);
+            statusSent = true;
+        }
+    }
+
+    /// <summary>Runs on a thread of the MQTT library: only leaves a note for the loop and wakes it.</summary>
+    private void OnMessageReceived(string topic, string payload)
+    {
+        if (topic != _configuration.Topics.DiscoveryStatus) return;
+        if (payload.Trim() != MqttTopics.Online) return;
+
+        Interlocked.Exchange(ref _birthReceived, 1);
+        _signal.Writer.TryWrite(true);
     }
 
     private void MarkDisconnected(DateTimeOffset now)
@@ -288,6 +402,7 @@ internal sealed class MqttPublisher : BackgroundService
         var connection = _connection;
         if (connection is null) return;
         _connection = null;
+        connection.MessageReceived -= OnMessageReceived;
 
         try
         {
@@ -337,6 +452,9 @@ internal sealed class MqttPublisher : BackgroundService
             // The tick.
         }
     }
+
+    /// <summary>1 to 5 s, so that the devices on a broker do not all answer a birth message at once.</summary>
+    private static TimeSpan RandomBirthDelay() => TimeSpan.FromMilliseconds(Random.Shared.Next(1000, 5001));
 
     /// <summary>
     /// The reason to log. The MQTT library wraps the real cause ("connection refused") in a generic
