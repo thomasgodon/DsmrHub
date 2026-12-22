@@ -17,6 +17,9 @@ public class MqttPublisherConnectionTests
     private readonly FakeTime _time = new();
     private readonly RecordingLogger<MqttPublisher> _logger = new();
 
+    /// <summary>What went to the hub's status topic, in order.</summary>
+    private IReadOnlyList<MqttMessage> Statuses => _connection.Published.Where(m => m.Topic == "dsmrhub/status").ToArray();
+
     private MqttPublisher Create(Action<MqttOptions>? configure = null)
     {
         var options = new MqttOptions { Enabled = true, Host = "localhost" };
@@ -49,7 +52,7 @@ public class MqttPublisherConnectionTests
         await publisher.PassAsync(CancellationToken.None);
 
         Assert.Equal(OfflineStatus, Assert.Single(_connection.Wills));
-        Assert.Equal(OnlineStatus, Assert.Single(_connection.Published));
+        Assert.Equal(OnlineStatus, Assert.Single(Statuses));
         Assert.Contains(_logger.Messages(LogLevel.Information), m => m.Contains("Connected to MQTT broker localhost:1883 as dsmrhub"));
     }
 
@@ -58,12 +61,13 @@ public class MqttPublisherConnectionTests
     {
         var publisher = Create();
         await publisher.PassAsync(CancellationToken.None);
+        var published = _connection.Published.Count;
 
         _time.Advance(TimeSpan.FromSeconds(1));
         await publisher.PassAsync(CancellationToken.None);
 
         Assert.Equal(1, _connection.ConnectAttempts);
-        Assert.Single(_connection.Published);
+        Assert.Equal(published, _connection.Published.Count);
     }
 
     [Fact]
@@ -105,7 +109,7 @@ public class MqttPublisherConnectionTests
         await publisher.PassAsync(CancellationToken.None);
 
         Assert.Equal(3, _connection.ConnectAttempts);
-        Assert.Equal(OnlineStatus, Assert.Single(_connection.Published));
+        Assert.Equal(OnlineStatus, Assert.Single(Statuses));
 
         // Dropped again: the first retry comes after 1 s, not after 4.
         _connection.Drop();
@@ -115,7 +119,7 @@ public class MqttPublisherConnectionTests
         _time.Advance(TimeSpan.FromSeconds(1));
         await publisher.PassAsync(CancellationToken.None);
         Assert.Equal(4, _connection.ConnectAttempts);
-        Assert.Equal([OnlineStatus, OnlineStatus], _connection.Published);
+        Assert.Equal([OnlineStatus, OnlineStatus], Statuses);
     }
 
     [Fact]
@@ -141,7 +145,7 @@ public class MqttPublisherConnectionTests
         _time.Advance(TimeSpan.FromSeconds(30));
         await publisher.PassAsync(CancellationToken.None);
 
-        Assert.Equal([OnlineStatus, OnlineStatus], _connection.Published);
+        Assert.Equal([OnlineStatus, OnlineStatus], Statuses);
     }
 
     [Fact]
@@ -160,7 +164,7 @@ public class MqttPublisherConnectionTests
         await publisher.PassAsync(CancellationToken.None);
 
         Assert.Equal(2, _connection.ConnectAttempts);
-        Assert.Equal(OnlineStatus, Assert.Single(_connection.Published));
+        Assert.Equal(OnlineStatus, Assert.Single(Statuses));
     }
 
     [Fact]
@@ -224,10 +228,11 @@ public class MqttPublisherConnectionTests
         var publisher = Create();
 
         await publisher.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => _connection.Published.Count == 1);
+        await WaitUntilAsync(() => Statuses.Count == 1);
         await publisher.StopAsync(CancellationToken.None);
 
-        Assert.Equal([OnlineStatus, OfflineStatus], _connection.Published);
+        Assert.Equal([OnlineStatus, OfflineStatus], Statuses);
+        Assert.Equal(OfflineStatus, _connection.Published[^1]);
         Assert.Equal(1, _connection.Disconnects);
         Assert.False(_connection.IsConnected);
         Assert.True(_connection.Disposed);

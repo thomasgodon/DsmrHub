@@ -10,7 +10,7 @@ namespace DsmrHub.Tests;
 public class TelegramMappingTests
 {
     // A single complete telegram taken from the embedded example stream (CRC !FCCF is genuine).
-    private const string SampleTelegram =
+    internal const string SampleTelegram =
         "/FLU5\\253770234_A\r\n" +
         "\r\n" +
         "0-0:96.1.4(50217)\r\n" +
@@ -40,7 +40,7 @@ public class TelegramMappingTests
         "0-1:24.2.3(221220203958W)(04761.307*m3)\r\n" +
         "!FCCF\r\n";
 
-    private static MeterReading Parse(string telegram)
+    internal static MeterReading Parse(string telegram)
     {
         var parser = new DsmrTelegramParser();
         Assert.True(parser.TryParse(telegram, out var reading));
@@ -50,7 +50,7 @@ public class TelegramMappingTests
     private static MeterReading Map() => Parse(SampleTelegram);
 
     /// <summary>Appends a genuine CRC16 to a telegram body that ends with '!'.</summary>
-    private static string WithCrc(string telegramEndingWithBang)
+    internal static string WithCrc(string telegramEndingWithBang)
     {
         var crc = Crc16.Compute(Encoding.Latin1.GetBytes(telegramEndingWithBang));
         return telegramEndingWithBang + crc.ToString("X4") + "\r\n";

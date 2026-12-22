@@ -11,10 +11,13 @@ namespace DsmrHub.Infrastructure.Mqtt;
 /// Owns the one connection to the user's MQTT broker and does all MQTT work on its own background
 /// loop, so nothing MQTT does can delay a telegram: the reading loop only hands over the latest reading
 /// through <see cref="Offer"/> (newest wins, no growing queue).
-/// The loop wakes on a new reading and on a 1 s tick. Each wake is one <see cref="PassAsync"/>: connect
-/// when it is time to, then publish what is due. Connect failures are retried with a back-off of 1 to
-/// 30 s. The broker learns that the hub is gone through the last will, or through the <c>offline</c>
-/// the hub publishes itself on a normal stop.
+/// The loop wakes on a new reading and on a 1 s tick. Each wake is one <see cref="PassAsync"/>: take
+/// in the newest reading, connect when it is time to, then publish what is due, in this order: the
+/// hub's status, the meter's availability, the state JSON. What is due and when is decided by plain
+/// classes (<see cref="SourceAvailability"/>, <see cref="StatePublishPolicy"/>); this class only strings
+/// them together. Connect failures are retried with a back-off of 1 to 30 s. The broker learns that the
+/// hub is gone through the last will, or through the <c>offline</c> the hub publishes itself on a
+/// normal stop.
 /// </summary>
 internal sealed class MqttPublisher : BackgroundService
 {
@@ -41,7 +44,17 @@ internal sealed class MqttPublisher : BackgroundService
     private bool _connected;
     private string? _lastConnectFailure;
     private DateTimeOffset _nextConnectAttempt = DateTimeOffset.MinValue;
+
+    private readonly SourceAvailability _availability = new();
+    private ReceivedReading? _latest;
+    private string? _stateJson;
+    private string? _lastStateJson;
+    private DateTimeOffset? _lastStateAt;
+
+    // What still has to go out. Set after a connect and when something changed; cleared once sent.
     private bool _statusDue;
+    private bool _availabilityDue;
+    private bool _stateDue;
 
     public MqttPublisher(
         ILogger<MqttPublisher> logger,
@@ -128,6 +141,9 @@ internal sealed class MqttPublisher : BackgroundService
         var now = _time.GetUtcNow();
         _connection ??= _connectionFactory.Create(_configuration);
 
+        // Readings are taken in also while the broker is away, so the source's availability stays right.
+        Absorb(now);
+
         if (_connection.IsConnected is false)
         {
             if (_connected)
@@ -142,7 +158,7 @@ internal sealed class MqttPublisher : BackgroundService
 
         try
         {
-            await PublishDueAsync(cancellationToken);
+            await PublishDueAsync(now, cancellationToken);
         }
         catch (Exception ex) when (cancellationToken.IsCancellationRequested is false)
         {
@@ -151,9 +167,40 @@ internal sealed class MqttPublisher : BackgroundService
             _logger.LogWarning("Publishing to MQTT broker {host}:{port} failed, reconnecting: {reason}", _configuration.Host, _configuration.Port, Describe(ex));
             MarkDisconnected(_time.GetUtcNow());
             await DisconnectQuietlyAsync();
+            return Tick;
         }
 
-        return Tick;
+        return NextWake(now);
+    }
+
+    /// <summary>Takes the newest reading out of the slot and works out whether the source is online.</summary>
+    private void Absorb(DateTimeOffset now)
+    {
+        if (_slot.Take() is { } received)
+        {
+            _latest = received;
+            _stateJson = MeterStateBuilder.Build(received.Reading);
+        }
+
+        if (_availability.Update(_latest?.ReceivedAt, now))
+        {
+            _availabilityDue = true;
+
+            // Back online: the state goes out at once, not at the next change or heartbeat.
+            if (_availability.IsOnline) _stateDue = true;
+        }
+    }
+
+    /// <summary>
+    /// A changed state that had to wait for the minimum interval goes out as soon as that allows, with
+    /// the newest values, instead of at the next tick.
+    /// </summary>
+    private TimeSpan NextWake(DateTimeOffset now)
+    {
+        if (_availability.IsOnline is false || _stateJson is null || _stateJson == _lastStateJson) return Tick;
+
+        var wait = StatePublishPolicy.WaitForMinInterval(_lastStateAt, now, _configuration.Options.MinPublishInterval);
+        return wait > TimeSpan.Zero && wait < Tick ? wait : Tick;
     }
 
     private async Task<bool> TryConnectAsync(CancellationToken cancellationToken)
@@ -186,20 +233,46 @@ internal sealed class MqttPublisher : BackgroundService
         _connected = true;
         _lastConnectFailure = null;
         _backoff.Reset();
+
+        // After every connect: status, availability, and the state when the source is online.
         _statusDue = true;
+        _availabilityDue = true;
+        _stateDue = true;
         _logger.LogInformation("Connected to MQTT broker {host}:{port} as {clientId}", _configuration.Host, _configuration.Port, _configuration.ClientId);
         return true;
     }
 
     /// <summary>Publishes whatever is due, in the contract's order. Throws when the broker does not take it.</summary>
-    private async Task PublishDueAsync(CancellationToken cancellationToken)
+    private async Task PublishDueAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         var topics = _configuration.Topics;
+        var options = _configuration.Options;
 
         if (_statusDue)
         {
             await _connection!.PublishAsync(new MqttMessage(topics.Status, MqttTopics.Online, Qos: 1, Retain: true), cancellationToken);
             _statusDue = false;
+        }
+
+        if (_availabilityDue)
+        {
+            var payload = _availability.IsOnline ? MqttTopics.Online : MqttTopics.Offline;
+            await _connection!.PublishAsync(new MqttMessage(topics.Availability, payload, Qos: 1, Retain: true), cancellationToken);
+            _availabilityDue = false;
+        }
+
+        // Nothing goes to the state topic while the source is offline, not even the heartbeat: the
+        // retained state keeps the last values and the availability topic says they are stale.
+        if (_availability.IsOnline is false || _stateJson is null) return;
+
+        var due = _stateDue || StatePublishPolicy.ShouldPublish(
+            _stateJson, _lastStateJson, _lastStateAt, sourceOnline: true, now, options.MinPublishInterval, options.HeartbeatInterval);
+        if (due)
+        {
+            await _connection!.PublishAsync(new MqttMessage(topics.State, _stateJson, Qos: 0, Retain: true), cancellationToken);
+            _lastStateJson = _stateJson;
+            _lastStateAt = now;
+            _stateDue = false;
         }
     }
 

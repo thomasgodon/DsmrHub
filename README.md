@@ -160,7 +160,7 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
 |--------------------|-----------------------------------------------------------------------|
 | `DsmrOptions`   | Serial port (`ComPort`, `BaudRate`, `Parity`, `StopBits`, `DataBits`, `ReceiveTimeout`) and simulator (`UseSimulator`, `SimulationRateInSeconds`). |
 | `DashboardOptions` | `Enabled` (bind the web dashboard, default `true`) and `Port` (default `8080`). |
-| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`. See the MQTT sink note. |
+| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`, `MinPublishInterval`, `HeartbeatInterval`. See the MQTT sink note. |
 | `UdpOptions`    | `Enabled`, `Host`. Values are broadcast to fixed ports 10000–10033.      |
 | `IotHubOptions` | `IotDevices[]` — DPS-provisioned devices (`IdScope`, `DeviceId`, keys, `ProvisioningUri`, `SendInterval`). The reading is sent as JSON. |
 | `KnxOptions`    | `Enabled`, `Host`, `Port`, optional `IndividualAddress` (e.g. `"1.1.1"`; leave empty to use the address the IP interface assigns to the tunnel), and `GroupAddressMapping` (capability → KNX group address). |
@@ -175,6 +175,13 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
   retried after 1, 2, 4, 8, 16 and then every 30 s, with one log line per state change.
   `<TopicPrefix>/status` carries `online` / `offline` (QoS 1, retained); `offline` is also the last
   will, so the broker reports a hub that died.
+  `<TopicPrefix>/meter/availability` (QoS 1, retained) is `online` while the meter delivers telegrams
+  and `offline` when none was parsed for 10 s.
+  `<TopicPrefix>/meter/state` (QoS 0, retained) is one flat JSON object with every value: `snake_case`
+  keys, numbers in W, kWh, V, A and m³, and `null` (never `0`) for a value the meter does not
+  deliver. It is published when it differs from the last one sent, at most once per
+  `MinPublishInterval` (default 1 s) and at least once per `HeartbeatInterval` (default 1 min);
+  nothing is published to it while the meter is offline.
   With `UseTls` the broker's certificate is always checked (chain and host name). Point
   `CaCertificatePath` at a PEM file to trust a private CA or a self-signed broker certificate;
   `AllowUntrustedCertificates` is a last resort that encrypts without proving who the broker is.
