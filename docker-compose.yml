@@ -15,6 +15,14 @@ services:
     ports:
       - "8080:8080" # web dashboard -> http://localhost:8080
 
+    # MQTT layout A: lets the container reach a broker on this host as host.docker.internal.
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+
+    # MQTT layout B with a private CA: the certificate MqttOptions__CaCertificatePath points at.
+    # volumes:
+    #   - "./ca.crt:/certs/ca.crt:ro"
+
     environment:
       # --- DSMR serial source ---
       DsmrOptions__ComPort: "/dev/ttyUSB0"
@@ -27,8 +35,31 @@ services:
       # DashboardOptions__Port: "8080"
 
       # --- Sinks (all disabled by default; enable as needed) ---
-      # MQTT: the hub is a client of your own broker.
+
+      # MQTT with Home Assistant discovery: the hub is a client of your own broker.
+      # See "MQTT and Home Assistant" in the README for every option.
+      #
+      # Layout A - the broker runs on this host: plain MQTT, the traffic never leaves the machine.
+      # Also uncomment `extra_hosts` below.
+      # MqttOptions__Enabled: "true"
+      # MqttOptions__Host: "host.docker.internal"
+      # MqttOptions__Username: "dsmrhub"
+      # MqttOptions__Password: "${DSMRHUB_MQTT_PASSWORD}"
+      #
+      # Layout B - the broker runs elsewhere: TLS (port 8883 unless MqttOptions__Port is set).
+      # A password over plain MQTT to another machine can be read on the network.
       # MqttOptions__Enabled: "true"
       # MqttOptions__Host: "mqtt.example.lan"
+      # MqttOptions__UseTls: "true"
+      # MqttOptions__Username: "dsmrhub"
+      # MqttOptions__Password: "${DSMRHUB_MQTT_PASSWORD}"
+      # Broker certificate from your own CA: mount the CA (see `volumes` below) and point at it.
+      # MqttOptions__CaCertificatePath: "/certs/ca.crt"
+      #
+      # A second meter, or a test with the simulator, needs its own names. With the defaults a
+      # simulator writes made-up values into the real entities.
+      # MqttOptions__TopicPrefix: "dsmrhub_test"
+      # MqttOptions__ClientId: "dsmrhub_test"
+
       # UdpOptions__Enabled: "true"
       # UdpOptions__Host: "192.168.0.255"

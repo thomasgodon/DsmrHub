@@ -2,8 +2,11 @@
 
 DsmrHub reads Dutch/Belgian Smart Meter (DSMR) telegrams from a serial port (or a built-in
 simulator) and fans the parsed readings out to a configurable set of sinks: your **MQTT** broker
-(the hub is a client), a **KNX** bus, **Azure IoT Hub**, and **UDP**. It also serves an optional
-read-only **web dashboard** that shows every DSMR value live.
+(the hub is a client and announces the meter to **Home Assistant** by itself), a **KNX** bus,
+**Azure IoT Hub**, and **UDP**. It also serves an optional read-only **web dashboard** that shows
+every DSMR value live.
+
+Coming from 1.x? The MQTT output changed completely in 2.0.0: see [Upgrading from 1.x](#upgrading-from-1x).
 
 The codebase follows a Domain-Driven Design / Clean Architecture layout: a rich domain model
 decoupled from the parsing library, an application layer of use cases and ports, an infrastructure
@@ -138,7 +141,7 @@ docker run --rm -e DsmrOptions__UseSimulator=true -p 8080:8080 `
 
 Note: serial port reads require a Linux host with the P1 USB cable attached — Docker `--device`
 passthrough is not available on Docker Desktop for Windows/macOS, so use `UseSimulator`
-(or the UDP source) when running there.
+when running there.
 
 ## Releases
 
@@ -148,15 +151,21 @@ pushes it to `ghcr.io/thomasgodon/dsmrhub`:
 | Trigger                                   | Tags published                              |
 |-------------------------------------------|---------------------------------------------|
 | Every commit on `main`                    | `unstable`                                  |
-| A release, i.e. a pushed `vX.Y.Z` tag     | full version, `major.minor`, and `latest`   |
+| A release, i.e. a pushed `vX.Y.Z` tag     | full version, `major.minor`, `major`, and `latest` |
 
 `latest` therefore always points at the newest release; use `unstable` to run the current
-state of `main`. Create a release from the GitHub UI (with a new `vX.Y.Z` tag) or push the tag:
+state of `main`. Pin the major version (`ghcr.io/thomasgodon/dsmrhub:2`) to get fixes and features
+without breaking changes. Create a release from the GitHub UI (with a new `vX.Y.Z` tag) or push the
+tag:
 
 ```pwsh
-git tag v1.0.0
-git push origin v1.0.0
+git tag v2.0.0
+git push origin v2.0.0
 ```
+
+The workflow passes the version to the image build (`--build-arg VERSION=…`, see the `Dockerfile`),
+and the hub reports it to Home Assistant in MQTT discovery: `2.0.0` for tag `v2.0.0`, `unstable` for
+a build of `main`, `0.0.0-dev` for a local build.
 
 The **Integration Tests** workflow (`.github/workflows/integration-tests.yml`) restores, builds
 and runs `dotnet test` against `DsmrHub.slnx`, with test results uploaded as an artifact. It runs
@@ -165,46 +174,27 @@ tag: the image is only built and pushed when the tests pass.
 
 ## Configuration
 
-All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by default.
+All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by default, and a sink
+whose section is missing altogether is simply off.
 
 | Section            | Purpose                                                               |
 |--------------------|-----------------------------------------------------------------------|
 | `DsmrOptions`   | Serial port (`ComPort`, `BaudRate`, `Parity`, `StopBits`, `DataBits`, `ReceiveTimeout`) and simulator (`UseSimulator`, `SimulationRateInSeconds`). |
 | `DashboardOptions` | `Enabled` (bind the web dashboard, default `true`) and `Port` (default `8080`). |
-| `MqttOptions`   | Client connection to your MQTT broker: `Enabled`, `Host`, `Port`, `Username`, `Password`, `UseTls`, `CaCertificatePath`, `AllowUntrustedCertificates`, `ClientId`, `TopicPrefix`, `DiscoveryEnabled`, `DiscoveryPrefix`, `MinPublishInterval`, `HeartbeatInterval`. See the MQTT sink note. |
+| `MqttOptions`   | Client connection to your MQTT broker and Home Assistant discovery. See [MQTT and Home Assistant](#mqtt-and-home-assistant) for every option. |
 | `UdpOptions`    | `Enabled`, `Host`. Values are broadcast to fixed ports 10000–10033.      |
 | `IotHubOptions` | `IotDevices[]` — DPS-provisioned devices (`IdScope`, `DeviceId`, keys, `ProvisioningUri`, `SendInterval`). The reading is sent as JSON. |
 | `KnxOptions`    | `Enabled`, `Host`, `Port`, optional `IndividualAddress` (e.g. `"1.1.1"`; leave empty to use the address the IP interface assigns to the tunnel), and `GroupAddressMapping` (capability → KNX group address). |
 
 ### Sink notes
 
-- **MQTT** connects as a client to the broker at `MqttOptions:Host` (the hub no longer runs a broker
-  of its own). `Port` defaults to `1883`, or `8883` with `UseTls`; `ClientId` defaults to
-  `TopicPrefix` (default `dsmrhub`) and must be unique on the broker. `MqttPublisher` (a hosted
-  service) owns the connection: the handler only hands over the latest reading, so a slow, dead or
-  wrongly configured broker never delays the serial ingestion or another sink. A failed connect is
-  retried after 1, 2, 4, 8, 16 and then every 30 s, with one log line per state change.
-  `<TopicPrefix>/status` carries `online` / `offline` (QoS 1, retained); `offline` is also the last
-  will, so the broker reports a hub that died.
-  `<TopicPrefix>/meter/availability` (QoS 1, retained) is `online` while the meter delivers telegrams
-  and `offline` when none was parsed for 10 s.
-  `<TopicPrefix>/meter/state` (QoS 0, retained) is one flat JSON object with every value: `snake_case`
-  keys, numbers in W, kWh, V, A and m³, and `null` (never `0`) for a value the meter does not
-  deliver. It is published when it differs from the last one sent, at most once per
-  `MinPublishInterval` (default 1 s) and at least once per `HeartbeatInterval` (default 1 min);
-  nothing is published to it while the meter is offline.
-  With `DiscoveryEnabled` (default `true`) the hub announces the meter to Home Assistant with one
-  device-based discovery message on `<DiscoveryPrefix>/device/<TopicPrefix>_meter/config` (QoS 1, not
-  retained): one device with an entity per value the meter actually delivers, with units, device
-  classes and state classes. It is sent once the first telegram is in, after every reconnect, when a
-  value shows up for the first time, and 1 to 5 s after Home Assistant's birth message
-  (`<DiscoveryPrefix>/status` = `online`, the hub's only subscription).
-  With `UseTls` the broker's certificate is always checked (chain and host name). Point
-  `CaCertificatePath` at a PEM file to trust a private CA or a self-signed broker certificate;
-  `AllowUntrustedCertificates` is a last resort that encrypts without proving who the broker is.
-  A missing `Host`, an invalid `TopicPrefix` (only letters, digits, `_` and `-`) or an unreadable CA
-  file logs one error and leaves MQTT off; the rest of the hub keeps running. A password sent over
-  plain MQTT to another machine logs a warning at start.
+- **MQTT** connects as a client to your broker; topics, options and the Home Assistant side are in
+  [MQTT and Home Assistant](#mqtt-and-home-assistant). `MqttPublisher` (a hosted service) owns the
+  connection: the handler only hands over the latest reading, so a slow, dead or wrongly configured
+  broker never delays the serial ingestion or another sink. A failed connect is retried after 1, 2,
+  4, 8, 16 and then every 30 s, with one log line per state change. A missing `Host`, an invalid
+  `TopicPrefix` or an unreadable CA file logs one error and leaves MQTT off; the rest of the hub
+  keeps running.
 - **UDP** preserves the original fixed port assignments (e.g. `10015` = power delivered in kW,
   `10033` = gas delivered in m3). Every port is sent on each reading; absent values send an empty payload.
 - **KNX** `GroupAddressMapping` keys must match the capability names (`PowerDelivered`,
@@ -220,6 +210,292 @@ All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by
   and retried, and after 3 failures in a row the tunnel is reconnected. A write the bus acknowledges
   negatively (no TP device listens to that address) still counts as sent and is logged once per address.
 - **IoT Hub** serializes the `MeterReading` to JSON with `System.Text.Json`.
+
+## MQTT and Home Assistant
+
+The hub connects to **your** MQTT broker (for example Mosquitto) as a client, publishes the meter as
+one retained JSON message, and announces it to Home Assistant. With the MQTT integration set up in
+Home Assistant against the same broker, a device **DSMR meter** appears by itself, with units, device
+classes and state classes, so the energy dashboard and long-term statistics work without any YAML.
+
+Requires **Home Assistant 2024.11 or newer** (device-based MQTT discovery). Other MQTT clients need
+nothing special: the topics below are plain MQTT.
+
+### Topics
+
+`P` is `TopicPrefix` (default `dsmrhub`), `D` is `DiscoveryPrefix` (default `homeassistant`).
+
+| Topic | Payload | QoS | Retained |
+|---|---|---|---|
+| `P/status` | `online` / `offline`: the hub itself. `offline` is also the last will, so the broker reports a hub that died | 1 | yes |
+| `P/meter/availability` | `online` while the meter delivers telegrams, `offline` when none was parsed for 10 s (and from start-up until the first one) | 1 | yes |
+| `P/meter/state` | one flat JSON object with every value | 0 | yes |
+| `D/device/P_meter/config` | the Home Assistant discovery message | 1 | no |
+
+The hub subscribes to one topic only: `D/status`, Home Assistant's birth message.
+
+The state is published when it differs from the last one sent, at most once per
+`MinPublishInterval` and at least once per `HeartbeatInterval`. While the meter is offline nothing
+is published to it: the retained message keeps the last values and Home Assistant shows the
+entities as `unavailable`.
+
+### State
+
+```json
+{
+  "energy_delivered_tariff1": 3457.591,
+  "energy_delivered_tariff2": 4282.456,
+  "electricity_tariff": "tariff1",
+  "power_delivered": 524,
+  "power_returned": 0,
+  "voltage_l1": 231.6,
+  "current_l1": 2.72,
+  "voltage_l2": null,
+  "gas_delivered": 4761.307,
+  "water_delivered": null
+}
+```
+
+(shortened). The object always has all 38 keys. **`null` means the meter does not deliver that
+value**; it is never replaced by `0`. Numbers are exact decimals without trailing zeros.
+
+| Key | Unit | Meaning | In Home Assistant |
+|---|---|---|---|
+| `energy_delivered_tariff1`, `energy_delivered_tariff2` | kWh | energy taken from the grid, per tariff register | on |
+| `energy_returned_tariff1`, `energy_returned_tariff2` | kWh | energy fed into the grid, per tariff register | on |
+| `electricity_tariff` | | active tariff: `tariff1` or `tariff2` | on |
+| `electricity_tariff_code` | | the same as a number: `1` or `2` | off, diagnostic |
+| `power_delivered`, `power_returned` | W | power taken from / fed into the grid right now | on |
+| `power_delivered_current_avg` | W | average demand of the running quarter hour | on |
+| `power_delivered_max_running_month` | W | highest quarter-hour demand of this month | on |
+| `power_delivered_max_running_month_timestamp` | | when that peak occurred (ISO 8601 with offset) | off |
+| `voltage_l1`, `voltage_l2`, `voltage_l3` | V | voltage per phase | on |
+| `current_l1`, `current_l2`, `current_l3` | A | current per phase | on |
+| `power_delivered_l1`, `_l2`, `_l3` | W | power taken from the grid per phase | off |
+| `power_returned_l1`, `_l2`, `_l3` | W | power fed into the grid per phase | off |
+| `gas_delivered` | m³ | gas meter reading | on |
+| `gas_valve_open` | | `true` when the gas valve is open (a binary sensor) | off, diagnostic |
+| `water_delivered` | m³ | water meter reading | on |
+| `voltage_sags_l1`, `_l2`, `_l3` | | number of voltage sags per phase | off, diagnostic |
+| `voltage_swells_l1`, `_l2`, `_l3` | | number of voltage swells per phase | off, diagnostic |
+| `power_failures_count`, `long_power_failures_count` | | number of (long) power failures | off, diagnostic |
+| `breaker_state` | | `disconnected`, `connected` or `ready_for_reconnection` | off, diagnostic |
+| `breaker_state_code` | | the same as a number: `0`, `1` or `2` | off, diagnostic |
+| `limiter_threshold` | W | power at which the limiter trips | off, diagnostic |
+| `fuse_threshold` | A | current at which the fuse trips | off, diagnostic |
+
+Which tariff is day or night differs per country, so the hub names them `tariff1` and `tariff2`.
+The telegram's timestamp, text message, DSMR version, the gas and water serial numbers, the
+power-failure log and the monthly peak history are not published over MQTT; the dashboard shows them.
+
+### Entities in Home Assistant
+
+- One device, **DSMR meter**, with the meter's identification as model and its serial number. A
+  second hub gives a second device with the same name: rename one in Home Assistant.
+- An entity is created only for a value the meter has actually delivered since the hub started: no
+  gas entities without a gas meter, no L2 and L3 entities on a single-phase meter. When a value
+  shows up later, its entity is added then.
+- The entities marked "off" above are created disabled. To use one: **Settings → Devices &
+  services → MQTT → DSMR meter**, open the entity under "entities not shown", and enable it in its
+  settings.
+- A value that was delivered before and is `null` now shows as `unknown`.
+- The hub never removes an entity itself. What Home Assistant does with an entity that is no longer
+  announced (for example after a gas meter was taken away and the hub restarted) depends on its
+  version: older versions keep it until you delete it, newer ones remove it.
+- Unique ids are `<TopicPrefix>_meter_<key>`. Entity ids are chosen by Home Assistant and are yours
+  to rename.
+- Discovery is sent once the first telegram is in, after every reconnect, when a value shows up for
+  the first time, and 1 to 5 s after Home Assistant's birth message, so a restarted Home Assistant
+  gets the device back within seconds. It is not retained, so nothing lingers on the broker when you
+  stop using the hub.
+
+### Options
+
+Environment variables as used with Docker; in `appsettings.json` they are the keys of `MqttOptions`.
+
+| Environment variable | Default | Notes |
+|---|---|---|
+| `MqttOptions__Enabled` | `false` | |
+| `MqttOptions__Host` | none | required when enabled |
+| `MqttOptions__Port` | `1883`, or `8883` when `UseTls` is on | the **broker's** port |
+| `MqttOptions__Username`, `MqttOptions__Password` | none | never logged, never shown on the dashboard |
+| `MqttOptions__UseTls` | `false` | the broker's certificate is always checked (chain and host name) |
+| `MqttOptions__CaCertificatePath` | none | path inside the container to a PEM file with the private CA (or the self-signed broker certificate) to trust |
+| `MqttOptions__AllowUntrustedCertificates` | `false` | last resort: encrypts, but no longer proves who the broker is |
+| `MqttOptions__ClientId` | the topic prefix | must be unique on the broker |
+| `MqttOptions__TopicPrefix` | `dsmrhub` | also the first part of the device id; letters, digits, `_` and `-` |
+| `MqttOptions__DiscoveryEnabled` | `true` | `false`: no discovery message and no subscription |
+| `MqttOptions__DiscoveryPrefix` | `homeassistant` | must match the prefix set in Home Assistant's MQTT integration |
+| `MqttOptions__MinPublishInterval` | `00:00:01` | raise it to publish the state less often |
+| `MqttOptions__HeartbeatInterval` | `00:01:00` | |
+
+> **A simulator or a test instance needs its own names.** Two hubs with the same `ClientId` throw
+> each other off the broker, and a simulator publishing under the default prefix writes made-up
+> values into the real entities and the energy dashboard. Give every instance that is not the real
+> meter its own prefix and client id:
+>
+> ```yaml
+>       MqttOptions__TopicPrefix: "dsmrhub_test"
+>       MqttOptions__ClientId: "dsmrhub_test"
+> ```
+>
+> The hub logs a warning at start when the simulator runs with the default prefix.
+
+### Layout A: the broker runs on the same host
+
+Plain MQTT; the traffic never leaves the machine. The broker publishes its port on the host and the
+hub reaches the host through `host.docker.internal`.
+
+```yaml
+services:
+  dsmrhub:
+    image: ghcr.io/thomasgodon/dsmrhub:2
+    container_name: dsmrhub
+    restart: unless-stopped
+    devices:
+      - "/dev/ttyUSB0:/dev/ttyUSB0"
+    ports:
+      - "8080:8080" # web dashboard
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DsmrOptions__ComPort: "/dev/ttyUSB0"
+
+      MqttOptions__Enabled: "true"
+      MqttOptions__Host: "host.docker.internal"
+      MqttOptions__Username: "dsmrhub"
+      MqttOptions__Password: "${DSMRHUB_MQTT_PASSWORD}"
+```
+
+Inside a container `localhost` is the container itself, so it only works with `network_mode: host`.
+When hub and broker are services of one compose project, the service name works too
+(`MqttOptions__Host: "mosquitto"`).
+
+### Layout B: the broker runs elsewhere
+
+TLS; port `8883` unless set otherwise. The broker has a certificate itself or sits behind a
+TLS-terminating reverse proxy.
+
+```yaml
+services:
+  dsmrhub:
+    image: ghcr.io/thomasgodon/dsmrhub:2
+    container_name: dsmrhub
+    restart: unless-stopped
+    devices:
+      - "/dev/ttyUSB0:/dev/ttyUSB0"
+    ports:
+      - "8080:8080" # web dashboard
+    environment:
+      DsmrOptions__ComPort: "/dev/ttyUSB0"
+
+      MqttOptions__Enabled: "true"
+      MqttOptions__Host: "mqtt.example.lan"
+      MqttOptions__UseTls: "true"
+      MqttOptions__Username: "dsmrhub"
+      MqttOptions__Password: "${DSMRHUB_MQTT_PASSWORD}"
+```
+
+A broker certificate from **your own CA** (or a self-signed one): mount the CA certificate and point
+at it. The chain and the host name are still checked.
+
+```yaml
+    environment:
+      MqttOptions__CaCertificatePath: "/certs/ca.crt"
+    volumes:
+      - "./ca.crt:/certs/ca.crt:ro"
+```
+
+`MqttOptions__Host` must be a name (or address) that is in the broker's certificate.
+
+### Passwords and encryption
+
+- **A password sent over plain MQTT to another machine can be read by anyone on that network.** The
+  hub logs a warning at start when `Password` is set, `UseTls` is off and `Host` is not the hub's own
+  machine (`localhost`, a loopback address or `host.docker.internal`). Use layout B.
+- The warning also shows for a compose service name such as `mosquitto`: the hub cannot tell it from
+  another machine on the LAN. When that broker runs in the same compose project on the same host, the
+  traffic stays on that host and the warning can be ignored.
+- `AllowUntrustedCertificates` is a last resort. The connection is encrypted, but anyone who can
+  answer on that address is accepted as the broker and receives the password. Prefer
+  `CaCertificatePath`; the hub warns at start while the option is on.
+
+### Mosquitto ACL
+
+The hub only publishes under its own prefix, publishes its one discovery topic, and reads Home
+Assistant's birth message:
+
+```
+user dsmrhub
+topic write dsmrhub/#
+topic write homeassistant/device/dsmrhub_meter/config
+topic read homeassistant/status
+```
+
+With another `TopicPrefix` or `DiscoveryPrefix` the three lines change accordingly. A broker does
+not tell a client that an ACL refused a publish, so a wrong ACL shows only as "nothing arrives in
+Home Assistant" while the dashboard says **MQTT connected**.
+
+### What stays the same between releases
+
+Topic names, JSON keys, the option values of `electricity_tariff` and `breaker_state`, units and
+unique ids change only in a new **major** version. New keys may be added in a minor version.
+Whether an entity is enabled by default may change in a minor version too; Home Assistant applies
+that to new entities only.
+
+### Coming from the KNX output
+
+1. Enable MQTT next to KNX. Both outputs then send the same readings.
+2. Compare the new Home Assistant entities with the KNX ones for a day.
+3. Point dashboards and automations at the new entities, then set `KnxOptions__Enabled` to `false`.
+
+The MQTT keys are the KNX capability names in `snake_case` (`PowerDeliveredL1` →
+`power_delivered_l1`, `EnergyDeliveredTariff1` → `energy_delivered_tariff1`), with two exceptions and
+a few differences in behaviour:
+
+| | KNX output | MQTT output |
+|---|---|---|
+| `ElectricityTariff` | 1 bit, on = tariff 1; nothing is sent while the tariff is unknown | `electricity_tariff` as text (`tariff1`, `tariff2`) and `electricity_tariff_code` (`1`, `2`); `null` while unknown. No binary value |
+| `GasValvePosition` | 1 bit, on = position 1 | `gas_valve_open`, a boolean; the entity is diagnostic and off by default |
+| Number encoding | 4-byte float | exact decimal. Large counters can differ in the last digit |
+| Units | W, kWh, A, V, m³, declared in the receiver | the same units, declared by the hub |
+| When a value is sent | each value on its own, when it changed; read requests are answered | all values in one message when any changed, at most once per second, at least once per minute |
+| Meter or hub stops | the receiver keeps the last value | the entities become `unavailable` after 10 s |
+| A value the meter does not deliver | never sent | `null` in the state, no entity |
+| Extra values | none | water, voltage sags and swells, power-failure counts, breaker state, limiter and fuse thresholds, time of the monthly peak |
+
+## Upgrading from 1.x
+
+2.0.0 replaces the MQTT output. Nothing else changed: the KNX, UDP and IoT Hub outputs and their
+options, the dashboard, and the serial and simulator options are as they were.
+
+| Area | 1.x | 2.0.0 |
+|---|---|---|
+| Broker | the hub runs its own on `MqttOptions:Port` | the hub is a client; you bring the broker |
+| `MqttOptions:Host` | did not exist | required |
+| `MqttOptions:Port` | listen port of the embedded broker | port of your broker |
+| `MqttOptions:Username`, `Password` | the credentials clients had to present to the hub | the credentials the hub presents to your broker |
+| Topics | `dsmr/<group>/<value>`, one per value, plain text, not retained | `dsmrhub/status`, `dsmrhub/meter/availability`, `dsmrhub/meter/state` (JSON, retained) |
+| Power | kW | W |
+| Tariff | `dsmr/electricity/tariff`: `0`, `1`, `2` | `electricity_tariff`: `"tariff1"`, `"tariff2"`, `null`; `electricity_tariff_code`: `1`, `2`, `null` |
+| Gas valve | `dsmr/gas/valve-position`: the raw integer | `gas_valve_open`: `true`, `false`, `null` |
+| Identity | `dsmr/identification`, `dsmr/electricity/equipment-id`, `dsmr/gas/equipment-id`, `dsmr/dsmr-version`, `dsmr/timestamp` | identification and electricity serial are in the discovery device information; the others are no longer published |
+
+Old topic to new key: `dsmr/electricity/energy-delivered-tariff1` → `energy_delivered_tariff1` (same
+for the other three registers); `dsmr/electricity/power-delivered` → `power_delivered`;
+`dsmr/electricity/power-delivered-current-avg` → `power_delivered_current_avg`;
+`dsmr/electricity/power-delivered-max-running-month` → `power_delivered_max_running_month`;
+`dsmr/electricity/l1/voltage` → `voltage_l1`, `…/l1/current` → `current_l1`, `…/l1/power-delivered` →
+`power_delivered_l1` (same for L2, L3 and returned); `dsmr/gas/delivered` → `gas_delivered`.
+
+What to do:
+
+- **You used only KNX, UDP or IoT Hub:** nothing. MQTT stays off.
+- **You used the embedded broker:** run a broker (for example Mosquitto), set `MqttOptions__Host` and
+  the credentials of a user on it, and move subscribers to the new topics and units above. Remove any
+  port mapping for 1883 on the hub's container.
+- **You want Home Assistant:** add the MQTT integration in Home Assistant, pointing at the same
+  broker. The device appears by itself.
 
 ## Known warnings
 

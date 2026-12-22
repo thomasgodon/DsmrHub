@@ -2,7 +2,8 @@ namespace DsmrHub.Infrastructure.Options;
 
 public sealed class IotHubOptions
 {
-    public List<IotDevice> IotDevices { get; set; } = default!;
+    /// <summary>Empty when the section is absent, so the hub runs without it.</summary>
+    public List<IotDevice> IotDevices { get; set; } = new();
 }
 
 public sealed class IotDevice

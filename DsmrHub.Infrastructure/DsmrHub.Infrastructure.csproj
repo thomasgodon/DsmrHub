@@ -4,6 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- What MQTT discovery reports as the hub's version. A release build passes it on the command
+         line (-p:InformationalVersion=2.0.0, see the Dockerfile); a local build is recognisably not one. -->
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">0.0.0-dev</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

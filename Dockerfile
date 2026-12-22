@@ -15,7 +15,11 @@ RUN dotnet restore DsmrHub/DsmrHub.csproj
 
 # Copy the rest of the source and publish (framework-dependent).
 COPY . .
-RUN dotnet publish DsmrHub/DsmrHub.csproj -c Release -o /app/publish
+
+# The version the hub reports about itself (MQTT discovery: origin "sw"). The release workflow passes
+# the version of the tag; a local `docker build` without it is recognisably not a release.
+ARG VERSION=0.0.0-dev
+RUN dotnet publish DsmrHub/DsmrHub.csproj -c Release -o /app/publish -p:InformationalVersion=$VERSION
 
 # ---- Runtime stage ----
 # The aspnet image (not the smaller runtime image) is required: DsmrHub uses Microsoft.NET.Sdk.Web,

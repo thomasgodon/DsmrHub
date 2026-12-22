@@ -373,6 +373,14 @@ public class DiscoveryBuilderTests
     {
         Assert.Equal(expected, HubVersion.Clean(informational));
     }
+
+    [Fact]
+    public void HubVersion_OfABuildWithoutAStampedVersion_IsRecognisablyNotARelease()
+    {
+        // The SDK's own default would be "1.0.0": a local build must never pass for a release.
+        // A release build is stamped by the Dockerfile (-p:InformationalVersion=<version>).
+        Assert.Equal("0.0.0-dev", HubVersion.Current);
+    }
 }
 
 public class AnnouncedKeysTests
