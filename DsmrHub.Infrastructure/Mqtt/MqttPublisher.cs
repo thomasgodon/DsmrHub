@@ -179,6 +179,16 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
     {
         if (_configuration.State == MqttConfigurationState.NotConfigured)
         {
+            if (_configuration.Host is null)
+            {
+                // MQTT is on by default, so this is also what a hub that does not use MQTT says: a
+                // warning that tells what to do, not an error.
+                _logger.LogWarning(
+                    "MQTT is on, but MqttOptions:Host is not set: the hub runs without MQTT. " +
+                    "Set MqttOptions__Host to your broker, or MqttOptions__Enabled=false if you do not use MQTT.");
+                return;
+            }
+
             _logger.LogError("MQTT is enabled but not usable, the hub runs without it: {error}", _configuration.Error);
             return;
         }

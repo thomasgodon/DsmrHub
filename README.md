@@ -1,10 +1,11 @@
 # DsmrHub
 
 DsmrHub reads Dutch/Belgian Smart Meter (DSMR) telegrams from a serial port (or a built-in
-simulator) and fans the parsed readings out to a configurable set of sinks: your **MQTT** broker
-(the hub is a client and announces the meter to **Home Assistant** by itself), a **KNX** bus,
-**Azure IoT Hub**, and **UDP**. It also serves an optional read-only **web dashboard** that shows
-every DSMR value live.
+simulator) and publishes the parsed readings to your **MQTT** broker: the hub is a client and
+announces the meter to **Home Assistant** by itself. MQTT is the default output: it is on, and only
+needs the host of your broker. A **KNX** bus, **Azure IoT Hub** and **UDP** are optional outputs,
+off by default. It also serves a read-only **web dashboard** (on by default) that shows every DSMR
+value live.
 
 Coming from 2.x? The MQTT output changed completely in 3.0.0: see [Upgrading from 2.x](#upgrading-from-2x).
 
@@ -65,8 +66,8 @@ pushes it as JSON over **Server-Sent Events** (`/events`); the page updates on e
 polling. When `DashboardOptions:Enabled` is `false`, no HTTP port is bound and the host behaves like a
 plain worker.
 
-A pill in the header shows the MQTT output: **disabled**, **not configured** (enabled, but an option
-is missing or wrong), **connecting** or **connected**; its tooltip has the broker's host and port and
+A pill in the header shows the MQTT output: **disabled**, **not configured** (enabled, but no
+broker host is set, or an option is wrong), **connecting** or **connected**; its tooltip has the broker's host and port and
 the time of the last state publish. The page asks `GET /api/status` every 3 s for it, so it follows
 the broker within a few seconds also while the meter is silent. The response carries host and port,
 never the user name or the password:
@@ -177,8 +178,10 @@ tag: the image is only built and pushed when the tests pass.
 
 ## Configuration
 
-All configuration lives in `DsmrHub/appsettings.json`. Every sink is disabled by default, and a sink
-whose section is missing altogether is simply off.
+All configuration lives in `DsmrHub/appsettings.json`. MQTT is on by default and waits for the host
+of your broker; KNX, UDP and Azure IoT Hub are off by default. A sink whose section is missing
+altogether has its defaults: MQTT on without a broker (one warning at start, nothing else), the
+others off.
 
 | Section            | Purpose                                                               |
 |--------------------|-----------------------------------------------------------------------|
@@ -195,9 +198,10 @@ whose section is missing altogether is simply off.
   [MQTT and Home Assistant](#mqtt-and-home-assistant). `MqttPublisher` (a hosted service) owns the
   connection: the handler only hands over the latest reading, so a slow, dead or wrongly configured
   broker never delays the serial ingestion or another sink. A failed connect is retried after 1, 2,
-  4, 8, 16 and then every 30 s, with one log line per state change. A missing `Host`, an invalid
-  `TopicPrefix` or an unreadable CA file logs one error and leaves MQTT off; the rest of the hub
-  keeps running.
+  4, 8, 16 and then every 30 s, with one log line per state change. A missing `Host` logs one
+  warning (set the host, or `MqttOptions__Enabled=false` when you do not use MQTT); an invalid
+  `TopicPrefix` or an unreadable CA file logs one error. In each case MQTT stays off and the rest of
+  the hub keeps running.
 - **UDP** preserves the original fixed port assignments (e.g. `10015` = power delivered in kW,
   `10033` = gas delivered in m3). Every port is sent on each reading; absent values send an empty payload.
 - **KNX** `GroupAddressMapping` keys must match the capability names (`PowerDelivered`,
@@ -220,6 +224,10 @@ The hub connects to **your** MQTT broker (for example Mosquitto) as a client, pu
 one retained JSON message, and announces it to Home Assistant. With the MQTT integration set up in
 Home Assistant against the same broker, a device **DSMR meter** appears by itself, with units, device
 classes and state classes, so the energy dashboard and long-term statistics work without any YAML.
+
+MQTT is the hub's default output: it is on, and the only thing it needs is `MqttOptions__Host`.
+Until that is set the hub logs one warning at start and runs without MQTT; set
+`MqttOptions__Enabled=false` when you do not use it.
 
 Requires **Home Assistant 2024.11 or newer** (device-based MQTT discovery). Other MQTT clients need
 nothing special: the topics below are plain MQTT.
@@ -371,8 +379,8 @@ Environment variables as used with Docker; in `appsettings.json` they are the ke
 
 | Environment variable | Default | Notes |
 |---|---|---|
-| `MqttOptions__Enabled` | `false` | |
-| `MqttOptions__Host` | none | required when enabled |
+| `MqttOptions__Enabled` | `true` | `false`: no MQTT at all. The default was `false` up to and including 3.1.0 |
+| `MqttOptions__Host` | none | the one option MQTT needs. Without it the hub logs one warning and runs without MQTT |
 | `MqttOptions__Port` | `1883`, or `8883` when `UseTls` is on | the **broker's** port |
 | `MqttOptions__Username`, `MqttOptions__Password` | none | never logged, never shown on the dashboard |
 | `MqttOptions__UseTls` | `false` | the broker's certificate is always checked (chain and host name) |
@@ -502,7 +510,8 @@ that to new entities only.
 
 ### Coming from the KNX output
 
-1. Enable MQTT next to KNX. Both outputs then send the same readings.
+1. Set `MqttOptions__Host` (MQTT is on by default) next to KNX. Both outputs then send the same
+   readings.
 2. Compare the new Home Assistant entities with the KNX ones for a day.
 3. Point dashboards and automations at the new entities, then set `KnxOptions__Enabled` to `false`.
 

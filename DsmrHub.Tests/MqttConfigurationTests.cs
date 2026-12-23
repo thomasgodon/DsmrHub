@@ -14,9 +14,22 @@ public class MqttConfigurationTests
     }
 
     [Fact]
-    public void Defaults_AreOff()
+    public void Defaults_AreOn_AndWaitForAHost()
     {
-        var configuration = MqttConfiguration.From(new MqttOptions());
+        var options = new MqttOptions();
+        var configuration = MqttConfiguration.From(options);
+
+        Assert.True(options.Enabled);
+        Assert.Equal(MqttConfigurationState.NotConfigured, configuration.State);
+        Assert.False(configuration.IsReady);
+        Assert.Null(configuration.Host);
+        Assert.Contains("Host", configuration.Error);
+    }
+
+    [Fact]
+    public void SwitchedOff_IsDisabled()
+    {
+        var configuration = MqttConfiguration.From(new MqttOptions { Enabled = false });
 
         Assert.Equal(MqttConfigurationState.Disabled, configuration.State);
         Assert.False(configuration.IsReady);

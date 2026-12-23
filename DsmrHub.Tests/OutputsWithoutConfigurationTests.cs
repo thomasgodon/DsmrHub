@@ -121,9 +121,19 @@ public class OutputsWithoutConfigurationTests
     }
 
     [Fact]
-    public void MqttOptions_WithoutASection_IsOff_AndSaysSoOnTheDashboard()
+    public void MqttOptions_WithoutASection_IsOnWithoutABroker_AndSaysSoOnTheDashboard()
     {
         using var provider = Build();
+
+        // MQTT is the default output, so it is on; with no host there is nothing to connect to.
+        Assert.True(provider.GetRequiredService<IOptions<MqttOptions>>().Value.Enabled);
+        Assert.Equal("not_configured", provider.GetRequiredService<MqttPublisher>().GetStatus().State);
+    }
+
+    [Fact]
+    public void MqttOptions_SwitchedOff_SaysSoOnTheDashboard()
+    {
+        using var provider = Build(("MqttOptions:Enabled", "false"));
 
         Assert.False(provider.GetRequiredService<IOptions<MqttOptions>>().Value.Enabled);
         Assert.Equal("disabled", provider.GetRequiredService<MqttPublisher>().GetStatus().State);

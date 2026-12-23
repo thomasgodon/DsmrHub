@@ -183,9 +183,28 @@ public class MqttPublisherConnectionTests
     }
 
     [Fact]
-    public async Task EnabledWithoutHost_LogsOneError_AndStaysOff()
+    public async Task EnabledWithoutHost_LogsOneWarning_AndStaysOff()
     {
         var publisher = Create(o => o.Host = null);
+
+        await publisher.StartAsync(CancellationToken.None);
+        publisher.Offer(EmptyReading());
+        await publisher.PassAsync(CancellationToken.None);
+        await publisher.StopAsync(CancellationToken.None);
+
+        // MQTT is on by default, so a hub that does not use it lands here: a warning that says how
+        // to switch it off, not an error.
+        Assert.Equal(0, _connection.Created);
+        var entry = Assert.Single(_logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Contains("MqttOptions__Host", entry.Message);
+        Assert.Contains("MqttOptions__Enabled=false", entry.Message);
+    }
+
+    [Fact]
+    public async Task EnabledWithAWrongOption_LogsOneError_AndStaysOff()
+    {
+        var publisher = Create(o => o.TopicPrefix = "dsmr/hub");
 
         await publisher.StartAsync(CancellationToken.None);
         publisher.Offer(EmptyReading());
@@ -195,7 +214,7 @@ public class MqttPublisherConnectionTests
         Assert.Equal(0, _connection.Created);
         var entry = Assert.Single(_logger.Entries);
         Assert.Equal(LogLevel.Error, entry.Level);
-        Assert.Contains("Host", entry.Message);
+        Assert.Contains("TopicPrefix", entry.Message);
     }
 
     [Fact]

@@ -34,10 +34,12 @@ services:
       # DashboardOptions__Enabled: "true"
       # DashboardOptions__Port: "8080"
 
-      # --- Sinks (all disabled by default; enable as needed) ---
+      # --- Sinks (MQTT is on by default; KNX, UDP and Azure IoT Hub are off until enabled) ---
 
       # MQTT with Home Assistant discovery: the hub is a client of your own broker.
       # See "MQTT and Home Assistant" in the README for every option.
+      # Not using MQTT? Switch it off, or the hub logs a warning about the missing host at start:
+      # MqttOptions__Enabled: "false"
       #
       # Layout A - the broker runs on this host: plain MQTT, the traffic never leaves the machine.
       # Also uncomment `extra_hosts` below.

@@ -9,10 +9,10 @@ public sealed class MqttOptions
     public const string DefaultTopicPrefix = "dsmrhub";
     public const string DefaultDiscoveryPrefix = "homeassistant";
 
-    /// <summary>Switch for the whole MQTT output.</summary>
-    public bool Enabled { get; set; }
+    /// <summary>Switch for the whole MQTT output. On by default: MQTT is the hub's main output.</summary>
+    public bool Enabled { get; set; } = true;
 
-    /// <summary>Broker host. Required when enabled.</summary>
+    /// <summary>Broker host. Without it the hub logs one warning and runs without MQTT.</summary>
     public string? Host { get; set; }
 
     /// <summary>Broker port. Not set: 1883, or 8883 when <see cref="UseTls"/> is on.</summary>
