@@ -33,17 +33,44 @@ internal sealed record MeterEntity
     /// <summary>For an enumeration: the values it can take. Part of the public interface.</summary>
     public IReadOnlyList<string>? Options { get; init; }
 
+    /// <summary>
+    /// The value differs in every telegram by nature (the telegram's own timestamp). It is published,
+    /// but left out of the comparison that decides whether the state changed.
+    /// </summary>
+    public bool Volatile { get; init; }
+
+    /// <summary>For free text: Home Assistant refuses a state longer than this, so the template cuts it.</summary>
+    public int? MaxStateLength { get; init; }
+
+    /// <summary>
+    /// When set, the entity takes its attributes from the history topic: a template that turns that
+    /// topic's JSON into a JSON object.
+    /// </summary>
+    public string? AttributesTemplate { get; init; }
+
     /// <summary>How Home Assistant takes the value out of the state JSON.</summary>
-    public string ValueTemplate => Platform == BinarySensor
-        // A binary sensor wants ON or OFF; "None" makes it unknown.
-        ? $"{{{{ 'None' if value_json.{Key} is none else ('ON' if value_json.{Key} else 'OFF') }}}}"
-        : $"{{{{ value_json.{Key} }}}}";
+    public string ValueTemplate
+    {
+        get
+        {
+            // A binary sensor wants ON or OFF; "None" makes it unknown.
+            if (Platform == BinarySensor)
+            {
+                return $"{{{{ 'None' if value_json.{Key} is none else ('ON' if value_json.{Key} else 'OFF') }}}}";
+            }
+
+            return MaxStateLength is { } max
+                ? $"{{{{ value_json.{Key} if value_json.{Key} is none else value_json.{Key}[:{max}] }}}}"
+                : $"{{{{ value_json.{Key} }}}}";
+        }
+    }
 }
 
 /// <summary>
 /// The one table of everything the meter offers over MQTT, in the order of the state JSON. The state
 /// builder and the discovery builder both read it, so state keys and discovery cannot drift apart.
 /// The keys, the option values and the units are a public interface: renaming one is a breaking change.
+/// A new key goes at the end, so the order of the existing ones never changes.
 /// </summary>
 internal static class MeterEntities
 {
@@ -51,9 +78,13 @@ internal static class MeterEntities
     private const string Power = "power";
     private const string Voltage = "voltage";
     private const string Current = "current";
+    private const string Timestamp = "timestamp";
     private const string Measurement = "measurement";
     private const string TotalIncreasing = "total_increasing";
     private const string Enumeration = "enum";
+
+    /// <summary>Home Assistant's limit for a state.</summary>
+    private const int MaxStateLength = 255;
 
     public static readonly IReadOnlyList<string> TariffOptions = ["tariff1", "tariff2"];
     public static readonly IReadOnlyList<string> BreakerStateOptions = ["disconnected", "connected", "ready_for_reconnection"];
@@ -93,7 +124,7 @@ internal static class MeterEntities
             new()
             {
                 Key = "power_delivered_max_running_month_timestamp", Name = "Peak demand this month time",
-                DeviceClass = "timestamp",
+                DeviceClass = Timestamp,
                 Read = r => r.Electricity.PowerDeliveredMaxRunningMonthTimestamp is { } at ? Iso8601(at) : null,
             },
         };
@@ -165,8 +196,88 @@ internal static class MeterEntities
             Read = r => r.Electricity.FuseThreshold?.Amperes, // as delivered
         });
 
+        // ---- Added in 3.1.0: everything else the telegram carries. ----
+
+        // The two lists themselves are on the history topic; the state has the newest entry of each, and
+        // Home Assistant shows the whole list as the attributes of that entity.
+        entities.Add(PowerSensor("power_delivered_max_last_month", "Peak demand last month", r => LatestPeak(r)?.Peak) with
+        {
+            AttributesTemplate = "{{ {'months': value_json.max_demand_history} | tojson }}",
+        });
+        entities.Add(new MeterEntity
+        {
+            Key = "last_long_power_failure_timestamp", Name = "Last long power failure", DeviceClass = Timestamp,
+            EnabledByDefault = false, Diagnostic = true,
+            AttributesTemplate = "{{ {'events': value_json.power_failure_log} | tojson }}",
+            Read = r => LatestFailure(r) is { } failure ? Iso8601(failure.EndTime) : null,
+        });
+
+        // e-MUCS 2.x only. 230 = 3x230 V, 400 = 3N400 V: as delivered.
+        entities.Add(new MeterEntity
+        {
+            Key = "grid_configuration", Name = "Grid configuration", EnabledByDefault = false, Diagnostic = true,
+            Read = r => r.Electricity.GridConfiguration,
+        });
+        for (var number = 1; number <= 4; number++)
+        {
+            var relay = number;
+            entities.Add(new MeterEntity
+            {
+                Key = $"virtual_relay{relay}_connected", Name = $"Virtual relay {relay}", Platform = MeterEntity.BinarySensor,
+                EnabledByDefault = false, Diagnostic = true,
+                Read = r => r.Electricity.VirtualRelays?.FirstOrDefault(v => v.Number == relay)?.IsConnected,
+            });
+        }
+
+        entities.Add(new MeterEntity
+        {
+            Key = "gas_delivered_timestamp", Name = "Gas delivered time", DeviceClass = Timestamp, EnabledByDefault = false,
+            Read = r => r.Gas.DeliveredTimestamp is { } at ? Iso8601(at) : null,
+        });
+        entities.Add(Text("gas_equipment_id", "Gas serial number", r => r.Gas.EquipmentId));
+        entities.Add(Text("gas_ean", "Gas EAN", r => r.Gas.Ean));
+        entities.Add(new MeterEntity
+        {
+            Key = "water_delivered_timestamp", Name = "Water delivered time", DeviceClass = Timestamp, EnabledByDefault = false,
+            Read = r => r.Water.DeliveredTimestamp is { } at ? Iso8601(at) : null,
+        });
+        entities.Add(Text("water_equipment_id", "Water serial number", r => r.Water.EquipmentId));
+        entities.Add(Text("water_ean", "Water EAN", r => r.Water.Ean));
+
+        // Identification and electricity serial are also the model and serial number of the device.
+        entities.Add(Text("identification", "Identification", r => r.Identification));
+        entities.Add(Text("electricity_equipment_id", "Electricity serial number", r => r.ElectricityEquipmentId));
+        entities.Add(Text("electricity_ean", "Electricity EAN", r => r.ElectricityEan));
+        entities.Add(new MeterEntity
+        {
+            Key = "dsmr_version", Name = "Protocol version", EnabledByDefault = false, Diagnostic = true,
+            Read = r => r.DsmrVersion, // as delivered
+        });
+        entities.Add(Text("text_message", "Text message", r => r.TextMessage) with { MaxStateLength = MaxStateLength });
+        entities.Add(new MeterEntity
+        {
+            Key = "telegram_timestamp", Name = "Telegram time", DeviceClass = Timestamp,
+            EnabledByDefault = false, Diagnostic = true, Volatile = true,
+            Read = r => r.Timestamp is { } at ? Iso8601(at) : null,
+        });
+
         return entities;
     }
+
+    /// <summary>The newest month of the peak history: the last one that is complete.</summary>
+    internal static MonthlyPeakDemand? LatestPeak(MeterReading reading) =>
+        reading.Electricity.MaxDemandHistory?.MaxBy(month => month.PeriodStart);
+
+    /// <summary>The newest entry of the long power-failure log.</summary>
+    internal static PowerFailureEvent? LatestFailure(MeterReading reading) =>
+        reading.Electricity.PowerFailureLog?.MaxBy(failure => failure.EndTime);
+
+    /// <summary>Text as the meter delivers it; blank counts as not delivered.</summary>
+    private static MeterEntity Text(string key, string name, Func<MeterReading, string?> read) => new()
+    {
+        Key = key, Name = name, EnabledByDefault = false, Diagnostic = true,
+        Read = r => read(r) is { } text && string.IsNullOrWhiteSpace(text) is false ? text.Trim() : null,
+    };
 
     private static MeterEntity EnergyRegister(string key, string name, Func<MeterReading, EnergyValue?> read) => new()
     {
@@ -195,9 +306,9 @@ internal static class MeterEntities
     }
 
     /// <summary>Rounds to what the unit deserves, so that measurement noise does not make every message different.</summary>
-    private static object? Rounded(decimal? value, int decimals) =>
+    internal static object? Rounded(decimal? value, int decimals) =>
         value is { } v ? Math.Round(v, decimals, MidpointRounding.AwayFromZero) : null;
 
-    private static string Iso8601(DateTimeOffset value) =>
+    internal static string Iso8601(DateTimeOffset value) =>
         value.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
 }

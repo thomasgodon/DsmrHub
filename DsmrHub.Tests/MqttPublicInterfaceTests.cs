@@ -56,6 +56,27 @@ public class MqttPublicInterfaceTests
         ("breaker_state_code", "dsmrhub_meter_breaker_state_code"),
         ("limiter_threshold", "dsmrhub_meter_limiter_threshold"),
         ("fuse_threshold", "dsmrhub_meter_fuse_threshold"),
+
+        // Added in 3.1.0, after the existing keys.
+        ("power_delivered_max_last_month", "dsmrhub_meter_power_delivered_max_last_month"),
+        ("last_long_power_failure_timestamp", "dsmrhub_meter_last_long_power_failure_timestamp"),
+        ("grid_configuration", "dsmrhub_meter_grid_configuration"),
+        ("virtual_relay1_connected", "dsmrhub_meter_virtual_relay1_connected"),
+        ("virtual_relay2_connected", "dsmrhub_meter_virtual_relay2_connected"),
+        ("virtual_relay3_connected", "dsmrhub_meter_virtual_relay3_connected"),
+        ("virtual_relay4_connected", "dsmrhub_meter_virtual_relay4_connected"),
+        ("gas_delivered_timestamp", "dsmrhub_meter_gas_delivered_timestamp"),
+        ("gas_equipment_id", "dsmrhub_meter_gas_equipment_id"),
+        ("gas_ean", "dsmrhub_meter_gas_ean"),
+        ("water_delivered_timestamp", "dsmrhub_meter_water_delivered_timestamp"),
+        ("water_equipment_id", "dsmrhub_meter_water_equipment_id"),
+        ("water_ean", "dsmrhub_meter_water_ean"),
+        ("identification", "dsmrhub_meter_identification"),
+        ("electricity_equipment_id", "dsmrhub_meter_electricity_equipment_id"),
+        ("electricity_ean", "dsmrhub_meter_electricity_ean"),
+        ("dsmr_version", "dsmrhub_meter_dsmr_version"),
+        ("text_message", "dsmrhub_meter_text_message"),
+        ("telegram_timestamp", "dsmrhub_meter_telegram_timestamp"),
     ];
 
     private static void AssertUnchanged<T>(T expected, T actual, string what)
@@ -72,7 +93,32 @@ public class MqttPublicInterfaceTests
     public void Keys_AndTheirOrder()
     {
         AssertListUnchanged(Entities.Select(e => e.Key), MeterEntities.All.Select(e => e.Key), "State keys");
-        Assert.Equal(38, Entities.Length);
+        Assert.Equal(57, Entities.Length);
+    }
+
+    [Fact]
+    public void HistoryFieldNames()
+    {
+        var reading = new DsmrHub.Domain.MeterReading(
+            null, null, null,
+            DsmrHub.Domain.ValueObjects.ElectricityReading.Empty with
+            {
+                PowerFailureLog = [new(new DateTimeOffset(2026, 1, 5, 18, 30, 12, TimeSpan.FromHours(1)), TimeSpan.FromSeconds(180))],
+                MaxDemandHistory =
+                [
+                    new(
+                        new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.FromHours(1)),
+                        new DateTimeOffset(2026, 1, 17, 18, 15, 0, TimeSpan.FromHours(1)),
+                        DsmrHub.Domain.ValueObjects.PowerValue.FromKilowatts(4.329m)),
+                ],
+            },
+            DsmrHub.Domain.ValueObjects.GasReading.Empty);
+
+        AssertUnchanged(
+            "{\"power_failure_log\":[{\"end\":\"2026-01-05T18:30:12+01:00\",\"duration\":180}]," +
+            "\"max_demand_history\":[{\"period_end\":\"2026-02-01T00:00:00+01:00\",\"peak_timestamp\":\"2026-01-17T18:15:00+01:00\",\"peak\":4329}]}",
+            MeterHistoryBuilder.Build(reading),
+            "History JSON");
     }
 
     [Fact]
@@ -116,6 +162,7 @@ public class MqttPublicInterfaceTests
         AssertUnchanged("dsmrhub/status", topics.Status, "Status topic");
         AssertUnchanged("dsmrhub/meter/availability", topics.Availability, "Availability topic");
         AssertUnchanged("dsmrhub/meter/state", topics.State, "State topic");
+        AssertUnchanged("dsmrhub/meter/history", topics.History, "History topic");
         AssertUnchanged("homeassistant/device/dsmrhub_meter/config", topics.Discovery, "Discovery topic");
         AssertUnchanged("homeassistant/status", topics.DiscoveryStatus, "Birth message topic");
         AssertUnchanged("online", MqttTopics.Online, "Online payload");

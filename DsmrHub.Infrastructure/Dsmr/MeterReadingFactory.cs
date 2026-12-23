@@ -15,6 +15,10 @@ internal static class MeterReadingFactory
     private const int GasDeviceType = 3;
     private const int WaterDeviceType = 7;
 
+    // e-MUCS 1.x allows four submeters, 2.x eight.
+    private const int MBusChannelCount = 8;
+    private const int VirtualRelayCount = 4;
+
     public static MeterReading ToMeterReading(P1Telegram t)
     {
         var mBusDevices = ReadMBusDevices(t);
@@ -28,7 +32,8 @@ internal static class MeterReadingFactory
             electricityEquipmentId: ObisValueParser.HexToAscii(t.Value("0-0:96.1.1")),
             textMessage: ObisValueParser.HexToAscii(t.Value("0-0:96.13.0")),
             water: ReadWater(t, mBusDevices),
-            mBusDevices: mBusDevices);
+            mBusDevices: mBusDevices,
+            electricityEan: ObisValueParser.HexToAscii(t.Value("0-0:96.1.2")));
     }
 
     private static ElectricityReading ReadElectricity(P1Telegram t)
@@ -56,7 +61,27 @@ internal static class MeterReadingFactory
             BreakerState: MapBreakerState(ObisValueParser.Int(t.Value("0-0:96.3.10"))),
             LimiterThreshold: Power(t.Value("0-0:17.0.0")),
             FuseThreshold: Current(t.Value("1-0:31.4.0")),
-            MaxDemandHistory: ReadMaxDemandHistory(t));
+            MaxDemandHistory: ReadMaxDemandHistory(t),
+            GridConfiguration: ObisValueParser.Int(t.Value("1-0:94.32.1")),
+            VirtualRelays: ReadVirtualRelays(t));
+    }
+
+    /// <summary>
+    /// e-MUCS 2.x: 0-n:96.3.10 with n = 1..4 is virtual relay n. The n is not an M-Bus channel here:
+    /// the relay with number 1 has nothing to do with the submeter on channel 1.
+    /// </summary>
+    private static IReadOnlyList<VirtualRelay>? ReadVirtualRelays(P1Telegram t)
+    {
+        List<VirtualRelay>? relays = null;
+        for (var number = 1; number <= VirtualRelayCount; number++)
+        {
+            if (ObisValueParser.Int(t.Value($"0-{number}:96.3.10")) is { } state)
+            {
+                (relays ??= new List<VirtualRelay>()).Add(new VirtualRelay(number, state));
+            }
+        }
+
+        return relays;
     }
 
     private static ElectricityPhase ReadPhase(P1Telegram t, string deliver, string ret, string voltage, string current, string sags, string swells)
@@ -119,22 +144,23 @@ internal static class MeterReadingFactory
     {
         var devices = new List<MBusDevice>();
 
-        for (var channel = 1; channel <= 4; channel++)
+        for (var channel = 1; channel <= MBusChannelCount; channel++)
         {
             var prefix = $"0-{channel}:";
 
             var deviceType = ObisValueParser.Int(t.Value($"{prefix}24.1.0"));
             var equipmentId = ObisValueParser.HexToAscii(t.Value($"{prefix}96.1.1") ?? t.Value($"{prefix}96.1.0"));
+            var ean = ObisValueParser.HexToAscii(t.Value($"{prefix}96.1.2"));
             var valve = ObisValueParser.Int(t.Value($"{prefix}24.4.0"));
             var (value, unit, capture) = ReadMBusMeasurement(t, prefix);
 
             // Skip channels with no data at all.
-            if (deviceType is null && equipmentId is null && valve is null && value is null)
+            if (deviceType is null && equipmentId is null && ean is null && valve is null && value is null)
             {
                 continue;
             }
 
-            devices.Add(new MBusDevice(channel, deviceType, equipmentId, valve, value, unit, capture));
+            devices.Add(new MBusDevice(channel, deviceType, equipmentId, valve, value, unit, capture, ean));
         }
 
         return devices;
@@ -172,7 +198,8 @@ internal static class MeterReadingFactory
             EquipmentId: gas.EquipmentId,
             ValvePosition: gas.ValvePosition,
             Delivered: gas.Value is { } v ? GasVolume.FromCubicMeters(v) : null,
-            DeliveredTimestamp: gas.CaptureTime);
+            DeliveredTimestamp: gas.CaptureTime,
+            Ean: gas.Ean);
     }
 
     private static WaterReading ReadWater(P1Telegram t, IReadOnlyList<MBusDevice> devices)
@@ -187,7 +214,8 @@ internal static class MeterReadingFactory
             DeviceType: water.DeviceType,
             EquipmentId: water.EquipmentId,
             Delivered: water.Value is { } v ? WaterVolume.FromCubicMeters(v) : null,
-            DeliveredTimestamp: water.CaptureTime);
+            DeliveredTimestamp: water.CaptureTime,
+            Ean: water.Ean);
     }
 
     private static MBusDevice? FindByDeviceType(IReadOnlyList<MBusDevice> devices, int deviceType)

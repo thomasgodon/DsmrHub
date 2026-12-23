@@ -8,7 +8,9 @@ public sealed record GasReading(
     string? EquipmentId,
     int? ValvePosition,
     GasVolume? Delivered,
-    DateTimeOffset? DeliveredTimestamp)
+    DateTimeOffset? DeliveredTimestamp,
+    // EAN code of the gas connection (OBIS 0-n:96.1.2; e-MUCS 2.x).
+    string? Ean = null)
 {
     public static readonly GasReading Empty = new(null, null, null, null, null);
 

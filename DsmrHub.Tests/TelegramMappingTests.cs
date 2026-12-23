@@ -207,6 +207,88 @@ public class TelegramMappingTests
     }
 
     [Fact]
+    public void Parses_EMucs2Objects_Ean_GridConfiguration_VirtualRelays()
+    {
+        // The object list of e-MUCS P1 2.1: EAN codes, grid configuration and four virtual relays.
+        var telegram = WithCrc(
+            "/FLU5\\1_A\r\n\r\n" +
+            "0-0:96.1.4(50221)\r\n" +
+            "0-0:96.1.2(353431343430303132333435363738393030)\r\n" +
+            "1-0:94.32.1(400)\r\n" +
+            "0-1:96.3.10(1)\r\n" +
+            "0-2:96.3.10(0)\r\n" +
+            "0-3:96.3.10(0)\r\n" +
+            "0-4:96.3.10(0)\r\n" +
+            "0-1:24.1.0(003)\r\n" +
+            "0-1:96.1.2(353431343430303132333435363738393031)\r\n" +
+            "0-1:24.4.0(0)\r\n" +
+            "0-1:24.2.3(221220203958W)(04761.307*m3)\r\n" +
+            "0-2:24.1.0(007)\r\n" +
+            "0-2:96.1.2(353431343430303132333435363738393032)\r\n" +
+            "0-2:24.2.1(221220203958W)(00012.345*m3)\r\n" +
+            "!");
+
+        var reading = Parse(telegram);
+
+        Assert.Equal("541440012345678900", reading.ElectricityEan);
+        Assert.Equal(400, reading.Electricity.GridConfiguration);
+        Assert.Equal(
+            [new VirtualRelay(1, 1), new VirtualRelay(2, 0), new VirtualRelay(3, 0), new VirtualRelay(4, 0)],
+            reading.Electricity.VirtualRelays!);
+        Assert.True(reading.Electricity.VirtualRelays![0].IsConnected);
+
+        // Virtual relay 1 (0-1:96.3.10) is not the valve of the submeter on channel 1 (0-1:24.4.0).
+        Assert.False(reading.Gas.IsValveOpen);
+        Assert.Equal("541440012345678901", reading.Gas.Ean);
+        Assert.Equal("541440012345678902", reading.Water.Ean);
+        Assert.Equal(12.345m, reading.Water.Delivered!.Value.CubicMeters);
+        Assert.Equal("541440012345678902", reading.MBusDevices.Single(d => d.Channel == 2).Ean);
+    }
+
+    [Fact]
+    public void TelegramWithoutTheEMucs2Objects_HasNoneOfThem()
+    {
+        var reading = Map();
+
+        Assert.Null(reading.ElectricityEan);
+        Assert.Null(reading.Electricity.GridConfiguration);
+        Assert.Null(reading.Electricity.VirtualRelays);
+        Assert.Null(reading.Gas.Ean);
+    }
+
+    [Fact]
+    public void Parses_MBusChannelsAboveFour()
+    {
+        var telegram = WithCrc(
+            "/FLU5\\1_A\r\n\r\n" +
+            "0-0:96.1.4(50221)\r\n" +
+            "0-6:24.1.0(007)\r\n" +
+            "0-6:96.1.1(37464C4F32313139303938343332)\r\n" +
+            "0-6:24.2.1(221220203958W)(00012.345*m3)\r\n" +
+            "!");
+
+        var reading = Parse(telegram);
+
+        Assert.Equal(6, Assert.Single(reading.MBusDevices).Channel);
+        Assert.Equal(12.345m, reading.Water.Delivered!.Value.CubicMeters);
+    }
+
+    [Fact]
+    public void MaxDemandHistory_SkipsTheEntriesTheMeterHasNotFilledYet()
+    {
+        // A real meter can list months it has not used yet: their peak timestamp is no date.
+        var telegram = WithCrc(
+            "/FLU5\\1_A\r\n\r\n" +
+            "0-0:96.1.4(50217)\r\n" +
+            "0-0:98.1.0(3)(1-0:1.6.0)(1-0:1.6.0)(250101000000W)(632525252525W)(00.000*kW)(250201000000W)(250117181500W)(04.329*kW)(250301000000W)(250214224500W)(04.529*kW)\r\n" +
+            "!");
+
+        var history = Parse(telegram).Electricity.MaxDemandHistory!;
+
+        Assert.Equal([4.329m, 4.529m], history.Select(m => m.Peak.Kilowatts));
+    }
+
+    [Fact]
     public void Parses_VoltageSagsAndSwells()
     {
         var telegram = WithCrc(

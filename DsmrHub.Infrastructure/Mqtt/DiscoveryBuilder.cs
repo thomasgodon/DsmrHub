@@ -110,6 +110,13 @@ internal static class DiscoveryBuilder
         }
 
         writer.WriteString("value_template", entity.ValueTemplate);
+        if (entity.AttributesTemplate is not null)
+        {
+            // The whole list, from the history topic, as the attributes of the entity that shows its newest entry.
+            writer.WriteString("json_attributes_topic", topics.History);
+            writer.WriteString("json_attributes_template", entity.AttributesTemplate);
+        }
+
         if (entity.EnabledByDefault is false) writer.WriteBoolean("enabled_by_default", false);
         if (entity.Diagnostic) writer.WriteString("entity_category", "diagnostic");
         writer.WriteEndObject();

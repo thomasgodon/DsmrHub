@@ -13,6 +13,7 @@ public class MqttPublisherDiscoveryTests
     private const string Status = "dsmrhub/status";
     private const string Availability = "dsmrhub/meter/availability";
     private const string State = "dsmrhub/meter/state";
+    private const string History = "dsmrhub/meter/history";
     private const string Discovery = "homeassistant/device/dsmrhub_meter/config";
     private const string Birth = "homeassistant/status";
 
@@ -80,7 +81,40 @@ public class MqttPublisherDiscoveryTests
         Assert.Equal("9.9.9", Json(discovery).GetProperty("o").GetProperty("sw").GetString());
         Assert.Equal("SERIAL-1", Json(discovery).GetProperty("dev").GetProperty("sn").GetString());
         Assert.Equal("/TEST5\\1_A", Json(discovery).GetProperty("dev").GetProperty("mdl").GetString());
-        Assert.Equal(["power_delivered"], Json(discovery).GetProperty("cmps").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(
+            ["power_delivered", "identification", "electricity_equipment_id", "dsmr_version"],
+            Json(discovery).GetProperty("cmps").EnumerateObject().Select(p => p.Name));
+    }
+
+    [Fact]
+    public async Task AfterADiscovery_TheHistoryIsSentAgainToo_ForTheEntitiesThatShowIt()
+    {
+        var publisher = Create();
+        var reading = new MeterReading(
+            "/TEST5\\1_A",
+            50217,
+            null,
+            ElectricityReading.Empty with
+            {
+                PowerDelivered = PowerValue.FromKilowatts(0.5m),
+                MaxDemandHistory = [new MonthlyPeakDemand(_time.Now, _time.Now, PowerValue.FromKilowatts(3m))],
+            },
+            GasReading.Empty);
+
+        publisher.Offer(reading);
+        await publisher.PassAsync(CancellationToken.None);
+
+        Assert.Equal([Status, Discovery, Availability, State, History], _connection.PublishedTopics);
+        _connection.ClearPublished();
+
+        // Home Assistant restarts: the history is unchanged, but it goes out again after the discovery.
+        _connection.Receive(Birth, "online");
+        await publisher.PassAsync(CancellationToken.None);
+        _time.Advance(BirthDelay);
+        publisher.Offer(reading);
+        await publisher.PassAsync(CancellationToken.None);
+
+        Assert.Equal([Discovery, Status, Availability, State, History], _connection.PublishedTopics);
     }
 
     [Fact]
@@ -216,7 +250,7 @@ public class MqttPublisherDiscoveryTests
 
         Assert.Equal([Discovery, Status, Availability, State], _connection.PublishedTopics);
         Assert.Equal(
-            ["power_delivered", "gas_delivered", "gas_valve_open"],
+            ["power_delivered", "gas_delivered", "gas_valve_open", "gas_equipment_id", "identification", "electricity_equipment_id", "dsmr_version"],
             Json(_connection.Published[0]).GetProperty("cmps").EnumerateObject().Select(p => p.Name));
 
         // The gas meter goes away again: the entities stay announced, no new discovery.
@@ -252,7 +286,7 @@ public class MqttPublisherDiscoveryTests
     public async Task ReadingWithoutAnyValue_AnnouncesNothingYet()
     {
         var publisher = Create();
-        var empty = new MeterReading("/TEST5\\1_A", null, null, ElectricityReading.Empty, GasReading.Empty);
+        var empty = new MeterReading(null, null, null, ElectricityReading.Empty, GasReading.Empty);
 
         publisher.Offer(empty);
         await publisher.PassAsync(CancellationToken.None);

@@ -238,6 +238,10 @@
     function breakerLabel(b) {
       return { 0: "Disconnected", 1: "Connected", 2: "Ready for reconnection" }[b] || "—";
     }
+    // e-MUCS 2.x virtual relays: "1 on · 2 off · …"
+    function relays(list) {
+      return (list && list.length) ? list.map(v => `${v.number} ${v.connected ? "on" : "off"}`).join(" · ") : "—";
+    }
 
     // seconds -> "Xd Yh Zm Ws" (drops leading zero parts)
     function fmtDuration(sec) {
@@ -300,6 +304,7 @@
           <h3><span class="bar"></span>Identity</h3>
           ${rowMono("Identification", txt(d.identification))}
           ${rowMono("Meter equipment id", txt(d.electricityEquipmentId))}
+          ${rowMono("EAN", txt(d.electricityEan))}
           ${row("DSMR version", txt(d.dsmrVersion))}
           ${row("Meter timestamp", date(d.meterTimestamp))}
           ${rowMono("Text message", txt(d.textMessage))}
@@ -329,6 +334,8 @@
           ${row("Breaker state", `<span class="badge">${breakerLabel(d.breakerState)}</span>`)}
           ${row("Power failures", fmt(d.powerFailuresCount))}
           ${row("Long power failures", fmt(d.longPowerFailuresCount))}
+          ${row("Grid configuration", txt(d.gridConfiguration))}
+          ${row("Virtual relays", relays(d.virtualRelays))}
         </div>`);
 
       // Phases
@@ -344,6 +351,7 @@
           ${row("Measured at", date(d.gasDeliveredTimestamp))}
           ${row("Valve", yesno(d.gasValveOpen))}
           ${rowMono("Equipment id", txt(d.gasEquipmentId))}
+          ${rowMono("EAN", txt(d.gasEan))}
           ${row("Device type", txt(d.gasDeviceType))}
         </div>`);
 
@@ -354,6 +362,7 @@
           ${row("Delivered", fmt(d.waterDeliveredM3, 3), "m³")}
           ${row("Measured at", date(d.waterDeliveredTimestamp))}
           ${rowMono("Equipment id", txt(d.waterEquipmentId))}
+          ${rowMono("EAN", txt(d.waterEan))}
           ${row("Device type", txt(d.waterDeviceType))}
         </div>`);
 
@@ -369,13 +378,14 @@
           <td>${fmt(d.channel)}</td>
           <td>${txt(d.deviceType)}</td>
           <td class="">${txt(d.equipmentId)}</td>
+          <td class="">${txt(d.ean)}</td>
           <td>${yesno(d.valveOpen)}</td>
           <td>${fmt(d.value, 3)}</td>
           <td>${txt(d.unit)}</td>
           <td>${date(d.captureTime)}</td>
         </tr>`).join("");
       wrap.innerHTML = `<table class="log">
-        <tr><th>Channel</th><th>Type</th><th>Equipment id</th><th>Valve</th><th>Value</th><th>Unit</th><th>Captured</th></tr>
+        <tr><th>Channel</th><th>Type</th><th>Equipment id</th><th>EAN</th><th>Valve</th><th>Value</th><th>Unit</th><th>Captured</th></tr>
         ${rows}</table>`;
     }
 
@@ -396,7 +406,7 @@
       const rows = list.map(m => `
         <tr><td>${date(m.periodStart)}</td><td>${date(m.peakOccurredAt)}</td><td>${fmt(m.peakKw, 3)} kW</td></tr>`).join("");
       wrap.innerHTML = `<table class="log">
-        <tr><th>Period start</th><th>Peak occurred</th><th>Peak</th></tr>${rows}</table>`;
+        <tr><th>Month closed</th><th>Peak occurred</th><th>Peak</th></tr>${rows}</table>`;
     }
 
     function render(d) {

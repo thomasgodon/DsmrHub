@@ -55,8 +55,9 @@ and IoT Hub sinks still do their I/O inside the handler, so a hanging send delay
 When `DashboardOptions:Enabled` is `true` (the default), the host binds Kestrel to
 `DashboardOptions:Port` (default `8080`) and serves a single-page, read-only dashboard at
 `http://<host>:<port>/` showing **all** DSMR values: identity, energy registers, live power,
-per-phase voltage/current/power, gas, water, every M-Bus channel, the long power-failure log and the
-monthly max-demand history. Any value missing from the telegram (or that could not be parsed) simply
+per-phase voltage/current/power, gas, water, every M-Bus channel, the long power-failure log, the
+monthly max-demand history, and the e-MUCS 2.x objects (EAN codes, grid configuration, virtual
+relays). Any value missing from the telegram (or that could not be parsed) simply
 renders blank ("—").
 
 The dashboard's `MeterReadingDashboardHandler` projects each reading to a `DashboardSnapshot` and
@@ -81,9 +82,11 @@ never the user name or the password:
 own invariants: `EnergyValue` (kWh), `PowerValue` (kW, with a `Watts` helper), `VoltageValue` (V),
 `CurrentValue` (A), `GasVolume` / `WaterVolume` (m3). Per-phase data (incl. voltage sags/swells) is
 grouped in `ElectricityPhase`; electricity, gas and water measurements live in `ElectricityReading` /
-`GasReading` / `WaterReading`, and every M-Bus channel is also preserved verbatim in `MBusDevices`.
-`ElectricityReading` additionally captures the Fluvius e-MUCS extras: power-failure counts and log,
-breaker state, limiter/fuse thresholds, and the monthly max-demand history. A raw telegram is
+`GasReading` / `WaterReading`, and every M-Bus channel (1 to 8) is also preserved verbatim in
+`MBusDevices`. `ElectricityReading` additionally captures the Fluvius e-MUCS extras: power-failure
+counts and log, breaker state, limiter/fuse thresholds, the monthly max-demand history, and from
+e-MUCS 2.x the grid configuration and the virtual relays; the EAN codes of the electricity, gas and
+water connections are on `MeterReading`, `GasReading` and `WaterReading`. A raw telegram is
 tokenised by OBIS code (`P1Telegram`, CRC16-validated) and mapped to this model in one place —
 `MeterReadingFactory` (infrastructure) — so the rest of the code is OBIS-agnostic.
 
@@ -103,8 +106,8 @@ To run the built-in synthetic simulator instead of reading a serial port, set
 `DsmrOptions:UseSimulator` to `true`. It generates a continuously-varying telegram for a full
 three-phase meter that exercises **every** value the system can surface — climbing energy/return
 registers, fluctuating per-phase power/voltage/current with sag/swell counters, running-month and
-monthly max-demand history, power-failure counts and event log, breaker/limiter/fuse info, and both
-gas and water M-Bus devices. It flows through the same pipeline to every sink and the dashboard, so no
+monthly max-demand history, power-failure counts and event log, breaker/limiter/fuse info, EAN codes,
+grid configuration and virtual relays, and both gas and water M-Bus devices. It flows through the same pipeline to every sink and the dashboard, so no
 meter hardware is required.
 
 ## Running with Docker
@@ -230,14 +233,21 @@ nothing special: the topics below are plain MQTT.
 | `P/status` | `online` / `offline`: the hub itself. `offline` is also the last will, so the broker reports a hub that died | 1 | yes |
 | `P/meter/availability` | `online` while the meter delivers telegrams, `offline` when none was parsed for 10 s (and from start-up until the first one) | 1 | yes |
 | `P/meter/state` | one flat JSON object with every value | 0 | yes |
+| `P/meter/history` | one JSON object with the meter's two lists: the long power-failure log and the monthly peak history | 1 | yes |
 | `D/device/P_meter/config` | the Home Assistant discovery message | 1 | no |
 
 The hub subscribes to one topic only: `D/status`, Home Assistant's birth message.
 
 The state is published when it differs from the last one sent, at most once per
-`MinPublishInterval` and at least once per `HeartbeatInterval`. While the meter is offline nothing
-is published to it: the retained message keeps the last values and Home Assistant shows the
-entities as `unavailable`.
+`MinPublishInterval` and at least once per `HeartbeatInterval`. `telegram_timestamp` differs in
+every telegram by nature and does not count as a difference: it travels along with the next state
+that is published. While the meter is offline nothing is published to the state or the history
+topic: the retained messages keep the last values and Home Assistant shows the entities as
+`unavailable`.
+
+The history is published when it differs from the last one sent (once a month, or after a power
+failure) and after every connect and every discovery message. It has no heartbeat. A meter that
+delivers neither list gets no history topic.
 
 ### State
 
@@ -256,8 +266,9 @@ entities as `unavailable`.
 }
 ```
 
-(shortened). The object always has all 38 keys. **`null` means the meter does not deliver that
-value**; it is never replaced by `0`. Numbers are exact decimals without trailing zeros.
+(shortened). The object always has all 57 keys. **`null` means the meter does not deliver that
+value**; it is never replaced by `0`. Numbers are exact decimals without trailing zeros. Everything
+the hub reads from a telegram is in the state, except the two lists, which are on the history topic.
 
 | Key | Unit | Meaning | In Home Assistant |
 |---|---|---|---|
@@ -283,10 +294,53 @@ value**; it is never replaced by `0`. Numbers are exact decimals without trailin
 | `breaker_state_code` | | the same as a number: `0`, `1` or `2` | off, diagnostic |
 | `limiter_threshold` | W | power at which the limiter trips | off, diagnostic |
 | `fuse_threshold` | A | current at which the fuse trips | off, diagnostic |
+| `power_delivered_max_last_month` | W | peak demand of the last closed month: the newest entry of the peak history. In Home Assistant the whole history is its `months` attribute | on |
+| `last_long_power_failure_timestamp` | | when power came back after the most recent long power failure (ISO 8601 with offset): the newest entry of the failure log. In Home Assistant the whole log is its `events` attribute | off, diagnostic |
+| `grid_configuration` | | grid of a three-phase meter, as delivered: `230` = 3×230 V, `400` = 3N400 V | off, diagnostic |
+| `virtual_relay1_connected` … `virtual_relay4_connected` | | `true` when that virtual relay is connected (binary sensors) | off, diagnostic |
+| `gas_delivered_timestamp`, `water_delivered_timestamp` | | when the gas / water meter last passed its reading to the electricity meter (ISO 8601 with offset) | off |
+| `gas_equipment_id`, `water_equipment_id` | | serial number of the gas / water meter | off, diagnostic |
+| `gas_ean`, `water_ean` | | EAN code of the gas / water connection | off, diagnostic |
+| `identification` | | the telegram's first line, for example `/FLU5\253770234_A` | off, diagnostic |
+| `electricity_equipment_id` | | serial number of the electricity meter | off, diagnostic |
+| `electricity_ean` | | EAN code of the electricity connection | off, diagnostic |
+| `dsmr_version` | | protocol version as delivered, for example `50217` (DSMR 5.0.2, e-MUCS 1.7) | off, diagnostic |
+| `text_message` | | the meter's text message; `null` when there is none. Home Assistant shows the first 255 characters | off, diagnostic |
+| `telegram_timestamp` | | the meter's own clock in the telegram (ISO 8601 with offset) | off, diagnostic |
 
 Which tariff is day or night differs per country, so the hub names them `tariff1` and `tariff2`.
-The telegram's timestamp, text message, DSMR version, the gas and water serial numbers, the
-power-failure log and the monthly peak history are not published over MQTT; the dashboard shows them.
+The keys from `power_delivered_max_last_month` on were added in 3.1.0. `grid_configuration`, the
+virtual relays and the EAN codes exist only on meters that speak e-MUCS 2.x (`dsmr_version` 5022x);
+on other meters they are `null` and get no entity.
+
+`telegram_timestamp` changes every second. Enabled in Home Assistant it is recorded with every
+state the hub publishes, which is why it is off by default.
+
+### History
+
+```json
+{
+  "power_failure_log": [
+    { "end": "2023-12-20T11:40:23+01:00", "duration": 3540 }
+  ],
+  "max_demand_history": [
+    { "period_end": "2026-12-01T00:00:00+01:00", "peak_timestamp": "2026-11-17T18:15:00+01:00", "peak": 4329 }
+  ]
+}
+```
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `power_failure_log[].end` | | when power came back (ISO 8601 with offset) |
+| `power_failure_log[].duration` | s | how long the failure lasted |
+| `max_demand_history[].period_end` | | when the meter closed that month: the first instant of the next one |
+| `max_demand_history[].peak_timestamp` | | end of the quarter hour with the highest average demand of that month |
+| `max_demand_history[].peak` | W | that demand |
+
+The entries are in the order the meter delivers them, which differs per meter: do not rely on the
+first or the last one being the newest; the state has the newest of each. A list the meter does not
+deliver is `null`, a list without entries is `[]`. Months the meter lists but has not filled yet
+(their peak timestamp is not a date) are left out.
 
 ### Entities in Home Assistant
 
@@ -299,6 +353,8 @@ power-failure log and the monthly peak history are not published over MQTT; the 
   services → MQTT → DSMR meter**, open the entity under "entities not shown", and enable it in its
   settings.
 - A value that was delivered before and is `null` now shows as `unknown`.
+- **Peak demand last month** and **Last long power failure** carry the whole list from the history
+  topic as an attribute (`months`, `events`), for a template or a table card.
 - The hub never removes an entity itself. What Home Assistant does with an entity that is no longer
   announced (for example after a gas meter was taken away and the hub restarted) depends on its
   version: older versions keep it until you delete it, newer ones remove it.
@@ -438,8 +494,9 @@ Home Assistant" while the dashboard says **MQTT connected**.
 
 ### What stays the same between releases
 
-Topic names, JSON keys, the option values of `electricity_tariff` and `breaker_state`, units and
-unique ids change only in a new **major** version. New keys may be added in a minor version.
+Topic names, JSON keys (of the state and of the history), the option values of `electricity_tariff`
+and `breaker_state`, units and unique ids change only in a new **major** version. New keys may be
+added in a minor version; they are added after the existing ones.
 Whether an entity is enabled by default may change in a minor version too; Home Assistant applies
 that to new entities only.
 
@@ -462,7 +519,7 @@ a few differences in behaviour:
 | When a value is sent | each value on its own, when it changed; read requests are answered | all values in one message when any changed, at most once per second, at least once per minute |
 | Meter or hub stops | the receiver keeps the last value | the entities become `unavailable` after 10 s |
 | A value the meter does not deliver | never sent | `null` in the state, no entity |
-| Extra values | none | water, voltage sags and swells, power-failure counts, breaker state, limiter and fuse thresholds, time of the monthly peak |
+| Extra values | none | everything else the telegram carries: water, voltage sags and swells, power-failure counts and log, breaker state, limiter and fuse thresholds, time of the monthly peak and the peak history, serial numbers, EAN codes, identification, protocol version, text message, telegram timestamp, grid configuration, virtual relays |
 
 ## Upgrading from 2.x
 
@@ -479,7 +536,7 @@ options, the dashboard, and the serial and simulator options are as they were.
 | Power | kW | W |
 | Tariff | `dsmr/electricity/tariff`: `0`, `1`, `2` | `electricity_tariff`: `"tariff1"`, `"tariff2"`, `null`; `electricity_tariff_code`: `1`, `2`, `null` |
 | Gas valve | `dsmr/gas/valve-position`: the raw integer | `gas_valve_open`: `true`, `false`, `null` |
-| Identity | `dsmr/identification`, `dsmr/electricity/equipment-id`, `dsmr/gas/equipment-id`, `dsmr/dsmr-version`, `dsmr/timestamp` | identification and electricity serial are in the discovery device information; the others are no longer published |
+| Identity | `dsmr/identification`, `dsmr/electricity/equipment-id`, `dsmr/gas/equipment-id`, `dsmr/dsmr-version`, `dsmr/timestamp` | identification and electricity serial are in the discovery device information; since 3.1.0 all five are also state keys: `identification`, `electricity_equipment_id`, `gas_equipment_id`, `dsmr_version`, `telegram_timestamp` |
 
 Old topic to new key: `dsmr/electricity/energy-delivered-tariff1` → `energy_delivered_tariff1` (same
 for the other three registers); `dsmr/electricity/power-delivered` → `power_delivered`;

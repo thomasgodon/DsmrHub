@@ -9,8 +9,9 @@ namespace DsmrHub.Infrastructure.Mqtt;
 /// <summary>
 /// Turns a reading into the state JSON: one flat object with every key of <see cref="MeterEntities"/>,
 /// always in the same order. A value the meter does not deliver is <c>null</c>, never <c>0</c>.
-/// Nothing that ticks by nature (the telegram timestamp) is in it, so two readings with the same
-/// values give the same text and the publish policy can compare strings.
+/// What ticks by nature (the telegram timestamp, a <see cref="MeterEntity.Volatile"/> key) is in the
+/// published state but not in <see cref="BuildComparable"/>, so two readings with the same values give
+/// the same comparable text and the publish policy can compare strings.
 /// </summary>
 internal static class MeterStateBuilder
 {
@@ -24,7 +25,13 @@ internal static class MeterStateBuilder
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static string Build(MeterReading reading)
+    /// <summary>The state as it is published: every key.</summary>
+    public static string Build(MeterReading reading) => Build(reading, includeVolatile: true);
+
+    /// <summary>The state without the volatile keys: what decides whether the state changed.</summary>
+    public static string BuildComparable(MeterReading reading) => Build(reading, includeVolatile: false);
+
+    private static string Build(MeterReading reading, bool includeVolatile)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
@@ -32,6 +39,8 @@ internal static class MeterStateBuilder
             writer.WriteStartObject();
             foreach (var entity in MeterEntities.All)
             {
+                if (entity.Volatile && includeVolatile is false) continue;
+
                 writer.WritePropertyName(entity.Key);
                 WriteValue(writer, entity.Read(reading));
             }
@@ -42,7 +51,7 @@ internal static class MeterStateBuilder
         return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
-    private static void WriteValue(Utf8JsonWriter writer, object? value)
+    internal static void WriteValue(Utf8JsonWriter writer, object? value)
     {
         switch (value)
         {

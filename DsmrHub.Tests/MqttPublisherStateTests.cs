@@ -12,6 +12,7 @@ public class MqttPublisherStateTests
     private const string Status = "dsmrhub/status";
     private const string Availability = "dsmrhub/meter/availability";
     private const string State = "dsmrhub/meter/state";
+    private const string History = "dsmrhub/meter/history";
 
     private readonly FakeMqttConnection _connection = new();
     private readonly FakeTime _time = new();
@@ -48,6 +49,27 @@ public class MqttPublisherStateTests
 
     private static string Power(MqttMessage state) =>
         System.Text.Json.JsonDocument.Parse(state.Payload).RootElement.GetProperty("power_delivered").GetRawText();
+
+    private static string? TelegramTimestamp(MqttMessage state) =>
+        System.Text.Json.JsonDocument.Parse(state.Payload).RootElement.GetProperty("telegram_timestamp").GetString();
+
+    /// <summary>A reading that carries a peak history of one month.</summary>
+    private static MeterReading WithHistory(decimal kilowatts, decimal peakKilowatts) => new(
+        "/TEST5\\1_A",
+        50217,
+        null,
+        ElectricityReading.Empty with
+        {
+            PowerDelivered = PowerValue.FromKilowatts(kilowatts),
+            MaxDemandHistory =
+            [
+                new MonthlyPeakDemand(
+                    new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.FromHours(1)),
+                    new DateTimeOffset(2026, 11, 17, 18, 15, 0, TimeSpan.FromHours(1)),
+                    PowerValue.FromKilowatts(peakKilowatts)),
+            ],
+        },
+        GasReading.Empty);
 
     [Fact]
     public async Task AfterAConnect_WithTheSourceOnline_Status_Availability_State()
@@ -153,6 +175,119 @@ public class MqttPublisherStateTests
         await Pass();
 
         Assert.Single(Sent(State));
+    }
+
+    [Fact]
+    public async Task TheHeartbeat_CarriesTheNewestTelegramTimestamp()
+    {
+        var start = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        _publisher.Offer(Reading(0.5m, start));
+        await Pass();
+
+        for (var second = 1; second <= 60; second++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            _publisher.Offer(Reading(0.5m, start.AddSeconds(second)));
+            await Pass();
+        }
+
+        // Nothing but the timestamp changed, so: the first state and one heartbeat.
+        var states = Sent(State);
+        Assert.Equal(2, states.Count);
+        Assert.Equal(["2026-12-22T12:00:00+00:00", "2026-12-22T12:01:00+00:00"], states.Select(TelegramTimestamp));
+    }
+
+    [Fact]
+    public async Task WithoutTheLists_NothingGoesToTheHistoryTopic()
+    {
+        await OfferAndPass(0.5m);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await OfferAndPass(0.6m);
+
+        Assert.Empty(Sent(History));
+    }
+
+    [Fact]
+    public async Task TheLists_GoToTheHistoryTopic_Retained_AfterTheState()
+    {
+        var reading = WithHistory(0.5m, peakKilowatts: 3m);
+
+        _publisher.Offer(reading);
+        await Pass();
+
+        Assert.Equal([Status, Availability, State, History], _connection.PublishedTopics);
+        Assert.Equal(new MqttMessage(History, MeterHistoryBuilder.Build(reading)!, 1, true), _connection.Published[3]);
+    }
+
+    [Fact]
+    public async Task TheHistory_IsSentOnlyWhenItChanged_NotWithEveryState_AndNotWithTheHeartbeat()
+    {
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 3m));
+        await Pass();
+
+        // Ten minutes of changing power and heartbeats: the lists are the same.
+        for (var second = 1; second <= 600; second++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            _publisher.Offer(WithHistory(0.5m + ((second % 100) * 0.001m), peakKilowatts: 3m));
+            await Pass();
+        }
+
+        Assert.Single(Sent(History));
+
+        // A month ends: the meter adds it to the list.
+        _time.Advance(TimeSpan.FromSeconds(1));
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 4m));
+        await Pass();
+
+        Assert.Equal(2, Sent(History).Count);
+        Assert.Contains("\"peak\":4000", Sent(History)[1].Payload);
+    }
+
+    [Fact]
+    public async Task ATelegramWithoutTheLists_DoesNotTakeBackTheHistory()
+    {
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 3m));
+        await Pass();
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await OfferAndPass(0.6m);
+
+        Assert.Single(Sent(History));
+    }
+
+    [Fact]
+    public async Task AfterAReconnect_TheHistoryIsSentAgain()
+    {
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 3m));
+        await Pass();
+        _connection.ClearPublished();
+
+        _connection.Drop();
+        await Pass();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 3m));
+        await Pass();
+
+        Assert.Equal([Status, Availability, State, History], _connection.PublishedTopics);
+    }
+
+    [Fact]
+    public async Task WhileTheMeterIsSilent_NothingGoesToTheHistoryTopic()
+    {
+        _publisher.Offer(WithHistory(0.5m, peakKilowatts: 3m));
+        await Pass();
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await Pass();
+        _connection.ClearPublished();
+
+        // A reconnect while the meter is offline: status and availability only.
+        _connection.Drop();
+        await Pass();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await Pass();
+
+        Assert.Equal([Status, Availability], _connection.PublishedTopics);
     }
 
     [Fact]

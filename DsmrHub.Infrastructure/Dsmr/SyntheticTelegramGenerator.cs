@@ -25,6 +25,11 @@ internal sealed class SyntheticTelegramGenerator
     // Free-text message (OBIS 0-0:96.13.0), ASCII-hex encoded as the meter would transmit it.
     private static readonly string TextMessageHex = ToHex("DsmrHub synthetic meter");
 
+    // Made-up EAN codes (OBIS 0-0:96.1.2 and 0-n:96.1.2): 18 characters, ASCII-hex encoded.
+    private static readonly string ElectricityEanHex = ToHex("541440000000000001");
+    private static readonly string GasEanHex = ToHex("541440000000000002");
+    private static readonly string WaterEanHex = ToHex("541440000000000003");
+
     private readonly TimeProvider _timeProvider;
 
     // Cumulative registers (kWh / m3) seeded with realistic starting values from a typical meter.
@@ -123,6 +128,7 @@ internal sealed class SyntheticTelegramGenerator
         // ---- identity ----
         AppendLine(body, "0-0:96.1.4(50217)");
         AppendLine(body, "0-0:96.1.1(3153414731313030303537373239)");
+        AppendLine(body, $"0-0:96.1.2({ElectricityEanHex})");
         AppendLine(body, $"0-0:1.0.0({timestamp})");
 
         // ---- energy registers ----
@@ -168,15 +174,24 @@ internal sealed class SyntheticTelegramGenerator
         AppendLine(body, "1-0:31.4.0(999*A)");
         AppendLine(body, $"0-0:96.13.0({TextMessageHex})");
 
+        // ---- e-MUCS 2.x extras: grid configuration (3N400 V) and the four virtual relays ----
+        AppendLine(body, "1-0:94.32.1(400)");
+        AppendLine(body, "0-1:96.3.10(1)");
+        AppendLine(body, "0-2:96.3.10(0)");
+        AppendLine(body, "0-3:96.3.10(0)");
+        AppendLine(body, "0-4:96.3.10(0)");
+
         // ---- M-Bus channel 1: gas (device type 3) ----
         AppendLine(body, "0-1:24.1.0(003)");
         AppendLine(body, "0-1:96.1.1(37464C4F32313139303938343332)");
+        AppendLine(body, $"0-1:96.1.2({GasEanHex})");
         AppendLine(body, "0-1:24.4.0(1)");
         AppendLine(body, $"0-1:24.2.3({timestamp})({Gas(_gas)}*m3)");
 
         // ---- M-Bus channel 2: water (device type 7) ----
         AppendLine(body, "0-2:24.1.0(007)");
         AppendLine(body, "0-2:96.1.1(37464C4F32313139303938343333)");
+        AppendLine(body, $"0-2:96.1.2({WaterEanHex})");
         AppendLine(body, $"0-2:24.2.3({timestamp})({Gas(_water)}*m3)");
 
         body.Append('!');
@@ -191,16 +206,20 @@ internal sealed class SyntheticTelegramGenerator
     private static string PowerFailureLog()
         => "1-0:99.97.0(2)(0-0:96.7.19)(231220114023W)(0000003540*s)(240105183012W)(0000000180*s)";
 
-    // Three monthly peaks: (count)(marker)(marker) then repeating (periodStart)(peakAt)(peak*kW).
+    // Three monthly peaks: (count)(marker)(marker) then repeating (monthClosedAt)(peakAt)(peak*kW).
+    // As on a real meter, a month is stamped when it is closed (the first instant of the next month)
+    // and its peak lies inside it; the line only changes when a month ends.
     private static string MaxDemandHistory(DateTimeOffset now)
+        => "0-0:98.1.0(3)(1-0:1.6.0)(1-0:1.6.0)"
+           + ClosedMonth(now.AddMonths(-3), "02.345")
+           + ClosedMonth(now.AddMonths(-2), "03.456")
+           + ClosedMonth(now.AddMonths(-1), "02.890");
+
+    private static string ClosedMonth(DateTimeOffset inMonth, string peakKilowatts)
     {
-        var m1 = now.AddMonths(-3);
-        var m2 = now.AddMonths(-2);
-        var m3 = now.AddMonths(-1);
-        return "0-0:98.1.0(3)(1-0:1.6.0)(1-0:1.6.0)"
-            + $"({MonthStart(m1)})({Timestamp(m1)})(02.345*kW)"
-            + $"({MonthStart(m2)})({Timestamp(m2)})(03.456*kW)"
-            + $"({MonthStart(m3)})({Timestamp(m3)})(02.890*kW)";
+        var start = new DateTimeOffset(inMonth.Year, inMonth.Month, 1, 0, 0, 0, inMonth.Offset);
+        var peakAt = start.AddDays(14).AddHours(18).AddMinutes(15);
+        return $"({Timestamp(start.AddMonths(1))})({Timestamp(peakAt)})({peakKilowatts}*kW)";
     }
 
     private static decimal Clamp(decimal v) => v < 0m ? 0m : v;

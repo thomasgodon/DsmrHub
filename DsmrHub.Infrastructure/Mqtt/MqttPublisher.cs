@@ -14,7 +14,7 @@ namespace DsmrHub.Infrastructure.Mqtt;
 /// through <see cref="Offer"/> (newest wins, no growing queue).
 /// The loop wakes on a new reading and on a 1 s tick. Each wake is one <see cref="PassAsync"/>: take
 /// in the newest reading, connect when it is time to, then publish what is due, in this order: the
-/// hub's status, Home Assistant discovery, the meter's availability, the state JSON. What is due and
+/// hub's status, Home Assistant discovery, the meter's availability, the state JSON, the history JSON. What is due and
 /// what it looks like is decided by plain classes (<see cref="SourceAvailability"/>,
 /// <see cref="StatePublishPolicy"/>, <see cref="AnnouncedKeys"/>, <see cref="MeterStateBuilder"/>,
 /// <see cref="DiscoveryBuilder"/>); this class only strings them together. Connect failures are retried
@@ -62,8 +62,13 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
     private ReceivedReading? _latest;
     private MeterDeviceInfo? _device;
     private string? _stateJson;
-    private string? _lastStateJson;
+
+    // The state without what ticks by nature (the telegram timestamp): what "changed" is decided on.
+    private string? _stateComparable;
+    private string? _lastStateComparable;
     private DateTimeOffset? _lastStateAt;
+    private string? _historyJson;
+    private string? _lastHistoryJson;
     private DateTimeOffset? _birthResendAt;
 
     // What still has to go out. Set after a connect and when something changed; cleared once sent.
@@ -72,6 +77,7 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
     private bool _discoveryDue;
     private bool _availabilityDue;
     private bool _stateDue;
+    private bool _historyDue;
 
     public MqttPublisher(
         ILogger<MqttPublisher> logger,
@@ -241,6 +247,10 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
         {
             _latest = received;
             _stateJson = MeterStateBuilder.Build(received.Reading);
+            _stateComparable = MeterStateBuilder.BuildComparable(received.Reading);
+
+            // A telegram without the lists (an incomplete one) does not take back what was published.
+            _historyJson = MeterHistoryBuilder.Build(received.Reading) ?? _historyJson;
 
             // A value that shows up for the first time (a gas meter is added, the first telegram was
             // incomplete) is a new entity; a changed serial or model is new device information.
@@ -285,7 +295,7 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
     {
         var wait = Tick;
 
-        if (_availability.IsOnline && _stateJson is not null && _stateJson != _lastStateJson)
+        if (_availability.IsOnline && _stateComparable is not null && _stateComparable != _lastStateComparable)
         {
             Sooner(StatePublishPolicy.WaitForMinInterval(_lastStateAt, now, _configuration.Options.MinPublishInterval));
         }
@@ -338,6 +348,7 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
         _discoveryDue = _configuration.Options.DiscoveryEnabled;
         _availabilityDue = true;
         _stateDue = true;
+        _historyDue = true;
         Report(OutputStates.Connected);
         _logger.LogInformation("Connected to MQTT broker {host}:{port} as {clientId}", _configuration.Host, _configuration.Port, _configuration.ClientId);
         return true;
@@ -372,11 +383,12 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
             await connection.PublishAsync(new MqttMessage(topics.Discovery, payload, Qos: 1, Retain: false), cancellationToken);
             _discoveryDue = false;
 
-            // After every discovery message: status, availability and state again, for the entities
-            // Home Assistant has just created.
+            // After every discovery message: status, availability, state and history again, for the
+            // entities Home Assistant has just created.
             if (statusSent is false) await PublishStatusAsync();
             _availabilityDue = true;
             _stateDue = true;
+            _historyDue = true;
         }
 
         if (_availabilityDue)
@@ -388,17 +400,26 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
 
         // Nothing goes to the state topic while the source is offline, not even the heartbeat: the
         // retained state keeps the last values and the availability topic says they are stale.
-        if (_availability.IsOnline is false || _stateJson is null) return;
+        if (_availability.IsOnline is false || _stateJson is null || _stateComparable is null) return;
 
         var due = _stateDue || StatePublishPolicy.ShouldPublish(
-            _stateJson, _lastStateJson, _lastStateAt, sourceOnline: true, now, options.MinPublishInterval, options.HeartbeatInterval);
+            _stateComparable, _lastStateComparable, _lastStateAt, sourceOnline: true, now, options.MinPublishInterval, options.HeartbeatInterval);
         if (due)
         {
             await connection.PublishAsync(new MqttMessage(topics.State, _stateJson, Qos: 0, Retain: true), cancellationToken);
-            _lastStateJson = _stateJson;
+            _lastStateComparable = _stateComparable;
             _lastStateAt = now;
             _stateDue = false;
             Report(OutputStates.Connected);
+        }
+
+        // The lists change once a month or after an outage, so they go out only when they differ from
+        // what was sent (and after a connect or a discovery). No heartbeat, hence QoS 1.
+        if (_historyJson is not null && (_historyDue || _historyJson != _lastHistoryJson))
+        {
+            await connection.PublishAsync(new MqttMessage(topics.History, _historyJson, Qos: 1, Retain: true), cancellationToken);
+            _lastHistoryJson = _historyJson;
+            _historyDue = false;
         }
 
         async Task PublishStatusAsync()

@@ -17,8 +17,10 @@ public sealed class MeterReading
         string? electricityEquipmentId = null,
         string? textMessage = null,
         WaterReading? water = null,
-        IReadOnlyList<MBusDevice>? mBusDevices = null)
+        IReadOnlyList<MBusDevice>? mBusDevices = null,
+        string? electricityEan = null)
     {
+        ElectricityEan = electricityEan;
         Identification = identification;
         DsmrVersion = dsmrVersion;
         Timestamp = timestamp;
@@ -41,6 +43,9 @@ public sealed class MeterReading
 
     /// <summary>Serial number of the electricity meter (OBIS 0-0:96.1.1), decoded to text.</summary>
     public string? ElectricityEquipmentId { get; }
+
+    /// <summary>EAN code of the electricity connection (OBIS 0-0:96.1.2; e-MUCS 2.x), decoded to text.</summary>
+    public string? ElectricityEan { get; }
 
     /// <summary>Free-text message from the meter (OBIS 0-0:96.13.0), decoded to text.</summary>
     public string? TextMessage { get; }

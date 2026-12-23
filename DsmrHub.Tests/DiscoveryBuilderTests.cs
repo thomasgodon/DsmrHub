@@ -33,7 +33,7 @@ public class DiscoveryBuilderTests
     [Fact]
     public void SampleTelegram_GivesTheFullPayload()
     {
-        // Single phase with gas: 21 of the 38 entities.
+        // Single phase with gas, e-MUCS 1.x, an empty peak history and no text message: 27 of the 57 entities.
         const string expected = """
             {
               "dev": { "ids": ["dsmrhub_meter"], "name": "DSMR meter", "mdl": "/FLU5\\253770234_A", "sn": "1SAG1100057729" },
@@ -152,6 +152,38 @@ public class DiscoveryBuilderTests
                   "unit_of_measurement": "A", "device_class": "current",
                   "value_template": "{{ value_json.fuse_threshold }}",
                   "enabled_by_default": false, "entity_category": "diagnostic"
+                },
+                "gas_delivered_timestamp": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_gas_delivered_timestamp", "name": "Gas delivered time",
+                  "device_class": "timestamp",
+                  "value_template": "{{ value_json.gas_delivered_timestamp }}",
+                  "enabled_by_default": false
+                },
+                "gas_equipment_id": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_gas_equipment_id", "name": "Gas serial number",
+                  "value_template": "{{ value_json.gas_equipment_id }}",
+                  "enabled_by_default": false, "entity_category": "diagnostic"
+                },
+                "identification": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_identification", "name": "Identification",
+                  "value_template": "{{ value_json.identification }}",
+                  "enabled_by_default": false, "entity_category": "diagnostic"
+                },
+                "electricity_equipment_id": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_electricity_equipment_id", "name": "Electricity serial number",
+                  "value_template": "{{ value_json.electricity_equipment_id }}",
+                  "enabled_by_default": false, "entity_category": "diagnostic"
+                },
+                "dsmr_version": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_dsmr_version", "name": "Protocol version",
+                  "value_template": "{{ value_json.dsmr_version }}",
+                  "enabled_by_default": false, "entity_category": "diagnostic"
+                },
+                "telegram_timestamp": {
+                  "p": "sensor", "unique_id": "dsmrhub_meter_telegram_timestamp", "name": "Telegram time",
+                  "device_class": "timestamp",
+                  "value_template": "{{ value_json.telegram_timestamp }}",
+                  "enabled_by_default": false, "entity_category": "diagnostic"
                 }
               }
             }
@@ -162,7 +194,55 @@ public class DiscoveryBuilderTests
         Assert.True(
             JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(actual)),
             $"The discovery payload differs from the expected one. Actual:{Environment.NewLine}{actual}");
-        Assert.Equal(21, Payload(actual).GetProperty("cmps").EnumerateObject().Count());
+        Assert.Equal(27, Payload(actual).GetProperty("cmps").EnumerateObject().Count());
+    }
+
+    [Fact]
+    public void TheNewestEntryOfAList_HasTheWholeListAsItsAttributes_FromTheHistoryTopic()
+    {
+        var components = AllComponents();
+
+        var peak = components.GetProperty("power_delivered_max_last_month");
+        Assert.Equal("W", peak.GetProperty("unit_of_measurement").GetString());
+        Assert.Equal("power", peak.GetProperty("device_class").GetString());
+        Assert.Equal("dsmrhub/meter/history", peak.GetProperty("json_attributes_topic").GetString());
+        Assert.Equal("{{ {'months': value_json.max_demand_history} | tojson }}", peak.GetProperty("json_attributes_template").GetString());
+
+        var failure = components.GetProperty("last_long_power_failure_timestamp");
+        Assert.Equal("timestamp", failure.GetProperty("device_class").GetString());
+        Assert.Equal("dsmrhub/meter/history", failure.GetProperty("json_attributes_topic").GetString());
+        Assert.Equal("{{ {'events': value_json.power_failure_log} | tojson }}", failure.GetProperty("json_attributes_template").GetString());
+
+        // The templates name the fields the history builder writes.
+        Assert.Equal("max_demand_history", MeterHistoryBuilder.MaxDemandHistory);
+        Assert.Equal("power_failure_log", MeterHistoryBuilder.PowerFailureLog);
+
+        // Nothing else has attributes.
+        Assert.Equal(
+            ["power_delivered_max_last_month", "last_long_power_failure_timestamp"],
+            components.EnumerateObject().Where(c => c.Value.TryGetProperty("json_attributes_topic", out _)).Select(c => c.Name));
+    }
+
+    [Fact]
+    public void TextMessage_IsCutToWhatAStateCanHold_AndStaysUnknownWhenThereIsNone()
+    {
+        var template = AllComponents().GetProperty("text_message").GetProperty("value_template").GetString();
+
+        Assert.Equal("{{ value_json.text_message if value_json.text_message is none else value_json.text_message[:255] }}", template);
+    }
+
+    [Fact]
+    public void VirtualRelays_AreBinarySensors()
+    {
+        var components = AllComponents();
+
+        for (var relay = 1; relay <= 4; relay++)
+        {
+            var component = components.GetProperty($"virtual_relay{relay}_connected");
+            Assert.Equal("binary_sensor", component.GetProperty("p").GetString());
+            Assert.Equal($"Virtual relay {relay}", component.GetProperty("name").GetString());
+            Assert.Contains("'None' if value_json.virtual_relay", component.GetProperty("value_template").GetString());
+        }
     }
 
     [Fact]
@@ -276,6 +356,7 @@ public class DiscoveryBuilderTests
             "power_delivered_max_running_month_timestamp",
             "voltage_l1", "voltage_l2", "voltage_l3", "current_l1", "current_l2", "current_l3",
             "gas_delivered", "water_delivered",
+            "power_delivered_max_last_month",
         ];
 
         foreach (var component in AllComponents().EnumerateObject())
@@ -295,6 +376,10 @@ public class DiscoveryBuilderTests
             "voltage_swells_l1", "voltage_swells_l2", "voltage_swells_l3",
             "power_failures_count", "long_power_failures_count",
             "breaker_state", "breaker_state_code", "limiter_threshold", "fuse_threshold",
+            "last_long_power_failure_timestamp", "grid_configuration",
+            "virtual_relay1_connected", "virtual_relay2_connected", "virtual_relay3_connected", "virtual_relay4_connected",
+            "gas_equipment_id", "gas_ean", "water_equipment_id", "water_ean",
+            "identification", "electricity_equipment_id", "electricity_ean", "dsmr_version", "text_message", "telegram_timestamp",
         ];
 
         foreach (var component in AllComponents().EnumerateObject())
@@ -385,8 +470,15 @@ public class DiscoveryBuilderTests
 
 public class AnnouncedKeysTests
 {
+    private static readonly DateTimeOffset At = new(2026, 12, 22, 12, 0, 0, TimeSpan.FromHours(1));
+
+    /// <summary>Only the measurements: nothing of what a telegram says about the meter itself.</summary>
     private static MeterReading Reading(ElectricityReading? electricity = null, GasReading? gas = null, WaterReading? water = null) =>
-        new("/TEST5\\1_A", 50217, null, electricity ?? ElectricityReading.Empty, gas ?? GasReading.Empty, water: water);
+        new(null, null, null, electricity ?? ElectricityReading.Empty, gas ?? GasReading.Empty, water: water);
+
+    /// <summary>A whole telegram: also identification, version, timestamp, serial, EAN and a text message.</summary>
+    private static MeterReading Telegram(ElectricityReading electricity, GasReading? gas = null, WaterReading? water = null) =>
+        new("/TEST5\\1_A", 50221, At, electricity, gas ?? GasReading.Empty, "serial", "a message", water, electricityEan: "541440000000000001");
 
     private static ElectricityPhase Phase() => new(
         PowerValue.FromKilowatts(0.5m), PowerValue.FromKilowatts(0m), VoltageValue.FromVolts(230m), CurrentValue.FromAmperes(2m), 0, 0);
@@ -416,11 +508,15 @@ public class AnnouncedKeysTests
         BreakerState = ElectricityBreakerState.Connected,
         LimiterThreshold = PowerValue.FromKilowatts(999.9m),
         FuseThreshold = CurrentValue.FromAmperes(999m),
+        PowerFailureLog = [new PowerFailureEvent(At, TimeSpan.FromSeconds(240))],
+        MaxDemandHistory = [new MonthlyPeakDemand(At, At, PowerValue.FromKilowatts(3m))],
+        GridConfiguration = 400,
+        VirtualRelays = [new VirtualRelay(1, 1), new VirtualRelay(2, 0), new VirtualRelay(3, 0), new VirtualRelay(4, 0)],
     };
 
-    private static GasReading Gas() => new(3, "gas-serial", 1, GasVolume.FromCubicMeters(10m), null);
+    private static GasReading Gas() => new(3, "gas-serial", 1, GasVolume.FromCubicMeters(10m), At, "541440000000000002");
 
-    private static WaterReading Water() => new(7, "water-serial", WaterVolume.FromCubicMeters(5m), null);
+    private static WaterReading Water() => new(7, "water-serial", WaterVolume.FromCubicMeters(5m), At, "541440000000000003");
 
     [Fact]
     public void SinglePhaseWithoutGas_NoL2L3_NoGas_NoWater()
@@ -433,7 +529,7 @@ public class AnnouncedKeysTests
         Assert.Contains("power_delivered", announced.Keys);
         Assert.DoesNotContain(announced.Keys, k => k.EndsWith("_l2") || k.EndsWith("_l3"));
         Assert.DoesNotContain(announced.Keys, k => k.StartsWith("gas_"));
-        Assert.DoesNotContain("water_delivered", announced.Keys);
+        Assert.DoesNotContain(announced.Keys, k => k.StartsWith("water_"));
     }
 
     [Fact]
@@ -450,16 +546,19 @@ public class AnnouncedKeysTests
         Assert.DoesNotContain("breaker_state_code", announced.Keys);
         Assert.DoesNotContain("limiter_threshold", announced.Keys);
         Assert.DoesNotContain("fuse_threshold", announced.Keys);
+        Assert.DoesNotContain("power_delivered_max_last_month", announced.Keys);
+        Assert.DoesNotContain("grid_configuration", announced.Keys);
+        Assert.DoesNotContain(announced.Keys, k => k.StartsWith("virtual_relay"));
     }
 
     [Fact]
     public void ThreePhaseWithGas_AllPhasesAndGas_NoWater()
     {
         var announced = new AnnouncedKeys();
-        announced.Observe(Reading(BelgianThreePhase(), Gas()));
+        announced.Observe(Telegram(BelgianThreePhase(), Gas()));
 
         Assert.Equal(
-            MeterEntities.All.Select(e => e.Key).Where(k => k != "water_delivered"),
+            MeterEntities.All.Select(e => e.Key).Where(k => k.StartsWith("water_") is false),
             MeterEntities.All.Select(e => e.Key).Where(announced.Keys.Contains));
     }
 
@@ -467,10 +566,24 @@ public class AnnouncedKeysTests
     public void WaterMeterOnAnMBusChannel_AddsWater()
     {
         var announced = new AnnouncedKeys();
-        announced.Observe(Reading(BelgianThreePhase(), Gas(), Water()));
+        announced.Observe(Telegram(BelgianThreePhase(), Gas(), Water()));
 
-        Assert.Equal(38, announced.Count);
+        Assert.Equal(57, announced.Count);
         Assert.Contains("water_delivered", announced.Keys);
+    }
+
+    [Fact]
+    public void TelegramWithoutTheNewerObjects_AnnouncesNoneOfThem()
+    {
+        var announced = new AnnouncedKeys();
+        announced.Observe(Reading(DutchSinglePhase() with { MaxDemandHistory = [], PowerFailureLog = [] }));
+
+        // Empty lists have no newest entry; no EAN, relays or grid configuration before e-MUCS 2.x.
+        Assert.DoesNotContain("power_delivered_max_last_month", announced.Keys);
+        Assert.DoesNotContain("last_long_power_failure_timestamp", announced.Keys);
+        Assert.DoesNotContain(announced.Keys, k => k.EndsWith("_ean"));
+        Assert.DoesNotContain("text_message", announced.Keys);
+        Assert.DoesNotContain("telegram_timestamp", announced.Keys);
     }
 
     [Fact]
@@ -484,7 +597,8 @@ public class AnnouncedKeysTests
         Assert.True(announced.Observe(Reading(DutchSinglePhase(), Gas())));
         Assert.False(announced.Observe(Reading(DutchSinglePhase(), Gas())));
 
-        Assert.Equal(before + 2, announced.Count); // gas_delivered and gas_valve_open
+        // gas_delivered, gas_valve_open, gas_delivered_timestamp, gas_equipment_id and gas_ean
+        Assert.Equal(before + 5, announced.Count);
     }
 
     [Fact]

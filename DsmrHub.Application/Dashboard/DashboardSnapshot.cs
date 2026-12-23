@@ -17,6 +17,7 @@ public sealed record DashboardSnapshot(
     int? DsmrVersion,
     DateTimeOffset? MeterTimestamp,
     string? ElectricityEquipmentId,
+    string? ElectricityEan,
     string? TextMessage,
 
     // ---- electricity totals ----
@@ -45,9 +46,14 @@ public sealed record DashboardSnapshot(
     IReadOnlyList<PowerFailureDto> PowerFailureLog,
     IReadOnlyList<MonthlyPeakDto> MaxDemandHistory,
 
+    // ---- e-MUCS 2.x extras ----
+    int? GridConfiguration,
+    IReadOnlyList<VirtualRelayDto> VirtualRelays,
+
     // ---- gas ----
     int? GasDeviceType,
     string? GasEquipmentId,
+    string? GasEan,
     bool? GasValveOpen,
     decimal? GasDeliveredM3,
     DateTimeOffset? GasDeliveredTimestamp,
@@ -55,6 +61,7 @@ public sealed record DashboardSnapshot(
     // ---- water ----
     int? WaterDeviceType,
     string? WaterEquipmentId,
+    string? WaterEan,
     decimal? WaterDeliveredM3,
     DateTimeOffset? WaterDeliveredTimestamp,
 
@@ -74,6 +81,7 @@ public sealed record DashboardSnapshot(
             DsmrVersion: r.DsmrVersion,
             MeterTimestamp: r.Timestamp,
             ElectricityEquipmentId: r.ElectricityEquipmentId,
+            ElectricityEan: r.ElectricityEan,
             TextMessage: r.TextMessage,
 
             Tariff: (int)e.Tariff,
@@ -103,19 +111,26 @@ public sealed record DashboardSnapshot(
                 .Select(m => new MonthlyPeakDto(m.PeriodStart, m.PeakOccurredAt, m.Peak.Kilowatts))
                 .ToList(),
 
+            GridConfiguration: e.GridConfiguration,
+            VirtualRelays: (e.VirtualRelays ?? Array.Empty<VirtualRelay>())
+                .Select(v => new VirtualRelayDto(v.Number, v.IsConnected))
+                .ToList(),
+
             GasDeviceType: g.DeviceType,
             GasEquipmentId: g.EquipmentId,
+            GasEan: g.Ean,
             GasValveOpen: g.IsValveOpen,
             GasDeliveredM3: g.Delivered?.CubicMeters,
             GasDeliveredTimestamp: g.DeliveredTimestamp,
 
             WaterDeviceType: w.DeviceType,
             WaterEquipmentId: w.EquipmentId,
+            WaterEan: w.Ean,
             WaterDeliveredM3: w.Delivered?.CubicMeters,
             WaterDeliveredTimestamp: w.DeliveredTimestamp,
 
             MBusDevices: r.MBusDevices
-                .Select(d => new MBusDto(d.Channel, d.DeviceType, d.EquipmentId, d.IsValveOpen, d.Value, d.Unit, d.CaptureTime))
+                .Select(d => new MBusDto(d.Channel, d.DeviceType, d.EquipmentId, d.IsValveOpen, d.Value, d.Unit, d.CaptureTime, d.Ean))
                 .ToList());
     }
 }
@@ -148,4 +163,7 @@ public sealed record MBusDto(
     bool? ValveOpen,
     decimal? Value,
     string? Unit,
-    DateTimeOffset? CaptureTime);
+    DateTimeOffset? CaptureTime,
+    string? Ean);
+
+public sealed record VirtualRelayDto(int Number, bool Connected);

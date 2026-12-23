@@ -28,6 +28,7 @@ internal sealed class MqttTopics
         Status = $"{topicPrefix}/status";
         Availability = $"{topicPrefix}/{Device}/availability";
         State = $"{topicPrefix}/{Device}/state";
+        History = $"{topicPrefix}/{Device}/history";
         Discovery = $"{discoveryPrefix}/device/{DeviceId}/config";
         DiscoveryStatus = $"{discoveryPrefix}/status";
     }
@@ -43,6 +44,9 @@ internal sealed class MqttTopics
 
     /// <summary>One flat JSON object with every value.</summary>
     public string State { get; }
+
+    /// <summary>The meter's two lists: the long power-failure log and the monthly peak history.</summary>
+    public string History { get; }
 
     /// <summary>Home Assistant device-based discovery for the meter.</summary>
     public string Discovery { get; }
