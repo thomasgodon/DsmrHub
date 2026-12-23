@@ -42,4 +42,11 @@ EXPOSE 8080
 #   docker run --device=/dev/ttyUSB0 -e DsmrOptions__ComPort=/dev/ttyUSB0 -p 8080:8080 dsmrhub
 # To smoke-test without hardware, run the built-in synthetic simulator:
 #   docker run -e DsmrOptions__UseSimulator=true -p 8080:8080 dsmrhub
+# Healthy = the hub answers on its dashboard port and its own loops still move; a device or a broker
+# that is offline does not count. With the dashboard switched off there is nothing to ask and the
+# check always passes. The short start interval lets a reverse proxy that waits for "healthy"
+# (Traefik) route to a new container within seconds.
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=30s --start-interval=2s \
+    CMD ["dotnet", "DsmrHub.dll", "--healthcheck"]
+
 ENTRYPOINT ["dotnet", "DsmrHub.dll"]

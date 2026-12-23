@@ -3,6 +3,7 @@ using System.IO.Ports;
 using System.Text;
 using DsmrHub.Application.Abstractions;
 using DsmrHub.Application.Dashboard;
+using DsmrHub.Application.Health;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,9 +21,15 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceSta
 {
     public const string SourceName = "Serial";
 
+    /// <summary>The read loop's name in the hub's health.</summary>
+    public const string LoopName = "meter reading";
+
+    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(5);
+
     private readonly ILogger<SerialMeterReadingSource> _logger;
     private readonly SerialPort _serialPort;
     private readonly DsmrOptions _options;
+    private readonly HubHeartbeat _heartbeat;
     private readonly ITelegramIngestionService _ingestionService;
     private readonly Queue<string> _queue = new();
     private readonly TelegramFramer _framer = new();
@@ -38,11 +45,14 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceSta
     public SerialMeterReadingSource(
         ILogger<SerialMeterReadingSource> logger,
         ITelegramIngestionService ingestionService,
-        IOptions<DsmrOptions> options)
+        IOptions<DsmrOptions> options,
+        HubHeartbeat heartbeat)
     {
         _logger = logger;
         _ingestionService = ingestionService;
         _options = options.Value;
+        _heartbeat = heartbeat;
+        _heartbeat.Watch(LoopName, ReconnectDelay);
 
         _serialPort = new SerialPort
         {
@@ -66,6 +76,9 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceSta
     {
         while (cancellationToken.IsCancellationRequested is false)
         {
+            // Also while the port cannot be opened: a missing meter is not a hub that hangs.
+            _heartbeat.Beat(LoopName);
+
             try
             {
                 _serialPort.DataReceived += (_, _) =>
@@ -94,7 +107,7 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceSta
             if (cancellationToken.IsCancellationRequested) break;
 
             _logger.LogInformation("Reconnecting in 5 seconds...");
-            await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+            await Task.Delay(ReconnectDelay, cancellationToken);
         }
     }
 
@@ -106,6 +119,7 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceSta
         while (cancellationToken.IsCancellationRequested is false && _serialPort.IsOpen)
         {
             await Task.Delay(100, cancellationToken);
+            _heartbeat.Beat(LoopName);
 
             // print last received every minute
             if (_lastReceivedTimeTimer.Elapsed > TimeSpan.FromMinutes(1) && _lastReceivedTime is not null)

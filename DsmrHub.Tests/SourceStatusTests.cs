@@ -2,6 +2,7 @@ using System.Text.Json;
 using DsmrHub.Application;
 using DsmrHub.Application.Abstractions;
 using DsmrHub.Application.Dashboard;
+using DsmrHub.Application.Health;
 using DsmrHub.Infrastructure;
 using DsmrHub.Infrastructure.Dsmr;
 using DsmrHub.Infrastructure.Options;
@@ -46,7 +47,8 @@ public class SourceStatusTests
             DataBits = 8,
             StopBits = 1,
             Parity = 0,
-        }));
+        }),
+        new HubHeartbeat(TimeProvider.System));
 
     [Fact]
     public void Serial_BeforeItStarted_IsNotConnected()
@@ -97,7 +99,8 @@ public class SourceStatusTests
         var source = new SimulatedMeterReadingSource(
             new RecordingLogger<SimulatedMeterReadingSource>(),
             ingestion,
-            Microsoft.Extensions.Options.Options.Create(new DsmrOptions { UseSimulator = true, SimulationRateInSeconds = 1 }));
+            Microsoft.Extensions.Options.Options.Create(new DsmrOptions { UseSimulator = true, SimulationRateInSeconds = 1 }),
+            new HubHeartbeat(TimeProvider.System));
 
         Assert.Equal(new SourceStatus("Simulator", false), source.GetStatus());
 

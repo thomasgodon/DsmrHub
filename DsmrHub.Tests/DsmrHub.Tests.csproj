@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\DsmrHub\DsmrHub.csproj" />
     <ProjectReference Include="..\DsmrHub.Domain\DsmrHub.Domain.csproj" />
     <ProjectReference Include="..\DsmrHub.Application\DsmrHub.Application.csproj" />
     <ProjectReference Include="..\DsmrHub.Infrastructure\DsmrHub.Infrastructure.csproj" />

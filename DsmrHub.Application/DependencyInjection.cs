@@ -1,7 +1,9 @@
 using DsmrHub.Application.Abstractions;
 using DsmrHub.Application.Dashboard;
+using DsmrHub.Application.Health;
 using DsmrHub.Application.Telegrams;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace DsmrHub.Application;
 
@@ -22,6 +24,10 @@ public static class DependencyInjection
         });
         services.AddSingleton<ITelegramIngestionService, TelegramIngestionService>();
         services.AddSingleton<IMeterSnapshotBroadcaster, MeterSnapshotBroadcaster>();
+
+        // Whether the telegram source's loop still moves (GET /health).
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<HubHeartbeat>();
 
         return services;
     }

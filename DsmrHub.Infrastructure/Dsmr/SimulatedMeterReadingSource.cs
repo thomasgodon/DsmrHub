@@ -1,5 +1,6 @@
 using DsmrHub.Application.Abstractions;
 using DsmrHub.Application.Dashboard;
+using DsmrHub.Application.Health;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -19,6 +20,8 @@ internal sealed class SimulatedMeterReadingSource : IMeterReadingSource, ISource
     private readonly ILogger<SimulatedMeterReadingSource> _logger;
     private readonly ITelegramIngestionService _ingestionService;
     private readonly DsmrOptions _options;
+    private readonly HubHeartbeat _heartbeat;
+    private readonly TimeSpan _interval;
     private readonly SyntheticTelegramGenerator _generator = new();
 
     // Written by the loop, read by the dashboard's HTTP requests.
@@ -27,11 +30,15 @@ internal sealed class SimulatedMeterReadingSource : IMeterReadingSource, ISource
     public SimulatedMeterReadingSource(
         ILogger<SimulatedMeterReadingSource> logger,
         ITelegramIngestionService ingestionService,
-        IOptions<DsmrOptions> options)
+        IOptions<DsmrOptions> options,
+        HubHeartbeat heartbeat)
     {
         _logger = logger;
         _ingestionService = ingestionService;
         _options = options.Value;
+        _interval = TimeSpan.FromSeconds(_options.SimulationRateInSeconds ?? 1);
+        _heartbeat = heartbeat;
+        _heartbeat.Watch(SerialMeterReadingSource.LoopName, _interval);
     }
 
     /// <summary>For the dashboard: named as what it is, and connected for as long as it runs.</summary>
@@ -41,15 +48,14 @@ internal sealed class SimulatedMeterReadingSource : IMeterReadingSource, ISource
     {
         _logger.LogInformation("Simulation starting...");
 
-        var interval = TimeSpan.FromSeconds(_options.SimulationRateInSeconds ?? 1);
-
         _running = true;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
+                _heartbeat.Beat(SerialMeterReadingSource.LoopName);
                 await _ingestionService.IngestAsync(_generator.Next(), cancellationToken);
-                await Task.Delay(interval, cancellationToken);
+                await Task.Delay(_interval, cancellationToken);
             }
         }
         finally
