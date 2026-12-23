@@ -20,13 +20,15 @@ layer of adapters, and a thin host. Readings are dispatched to the sinks as a do
 DsmrHub.slnx
 ├─ DsmrHub.Domain          Entities, value objects, domain events. No external dependencies
 │                          (except MediatR.Contracts for the notification marker).
-├─ DsmrHub.Application     Ports (ITelegramParser, IMeterReadingSource, IOutputStatusProvider) and the
-│                          TelegramIngestionService use case. Depends only on Domain + MediatR.
+├─ DsmrHub.Application     Ports (ITelegramParser, IMeterReadingSource, ISourceStatusProvider,
+│                          IOutputStatusProvider) and the TelegramIngestionService use case. Depends
+│                          only on Domain + MediatR.
 ├─ DsmrHub.Infrastructure  Adapters: in-house DSMR/e-MUCS P1 parser, serial + simulator sources, and one
 │                          MediatR notification handler per sink (MQTT, KNX, IoT Hub, UDP) plus the
 │                          dashboard snapshot handler.
 ├─ DsmrHub                 Web host (composition root): wiring, configuration, Worker, and the
-│                          dashboard endpoints (static page, Server-Sent Events, output status).
+│                          dashboard endpoints (static page, Server-Sent Events, source and output
+│                          status).
 └─ DsmrHub.Tests           xUnit tests for value objects, the aggregate, telegram mapping, and the
                            KNX and MQTT sinks (no bus or broker needed).
 ```
@@ -66,16 +68,47 @@ pushes it as JSON over **Server-Sent Events** (`/events`); the page updates on e
 polling. When `DashboardOptions:Enabled` is `false`, no HTTP port is bound and the host behaves like a
 plain worker.
 
-A pill in the header shows the MQTT output: **disabled**, **not configured** (enabled, but no
-broker host is set, or an option is wrong), **connecting** or **connected**; its tooltip has the broker's host and port and
-the time of the last state publish. The page asks `GET /api/status` every 3 s for it, so it follows
-the broker within a few seconds also while the meter is silent. The response carries host and port,
-never the user name or the password:
+The header has one pill for the source and one for every output that is switched on. An output that
+is switched off is not shown at all. A pill is normal, with a green dot, when its connection is up,
+and greyed out when it is not; either way it says which in a word:
+
+| Pill | Normal | Greyed out |
+|---|---|---|
+| **Serial** (the P1 port; **Simulator** with `UseSimulator`) | **connected**: the serial port is open | **not connected**: the port could not be opened, or was closed to be opened again |
+| **MQTT** | **connected** to the broker | **connecting…**, or **not configured** (no broker host is set, or an option is wrong) |
+| **KNX** | **connected**: the tunnel to the IP interface is up | **connecting…**, or **not configured** (no host is set) |
+| **UDP** | **on** (UDP has no connection to be up or down) | **not configured** (no host is set) |
+| **IoT Hub** (shown when at least one device is enabled) | **connected**: every enabled device is provisioned and its last send worked | **connecting…** |
+
+Good to know when a pill is grey:
+
+- **Serial** says that the hub holds the port, not that telegrams arrive. With a meter that sends
+  nothing the port is closed after `ReceiveTimeout` (10 s) and opened again 5 s later, so the pill
+  alternates; the time next to the pills ("updated …") is when the last telegram came.
+- **KNX** opens its tunnel when it has the first value to write, and **IoT Hub** provisions its
+  devices on the first telegram: both are "connecting…" until a telegram has come in.
+
+The tooltip of an output has its host and port; MQTT's also has the time of the last state publish.
+The page asks `GET /api/status` every 3 s for all of this, so the pills follow within a few seconds
+also while the meter is silent; when the hub itself does not answer, every pill is grey and says
+**unknown**. The response lists the source and every output, also the ones that are switched off
+(`"enabled": false`), in the order of the pills. It carries an output's host and port, never a user
+name, a password, a key, a device id or the path of the serial device:
 
 ```json
-{ "outputs": [ { "name": "mqtt", "state": "connected", "enabled": true, "connected": true,
-                 "host": "mqtt.example.lan", "port": 8883, "lastPublish": "2026-12-22T19:40:20+00:00" } ] }
+{ "source": { "name": "Serial", "connected": true },
+  "outputs": [
+    { "name": "mqtt", "state": "connected", "enabled": true, "connected": true,
+      "host": "mqtt.example.lan", "port": 8883, "lastPublish": "2026-12-22T19:40:20+00:00", "label": "MQTT" },
+    { "name": "knx", "state": "connecting", "enabled": true, "connected": false,
+      "host": "knx.example.lan", "port": 3671, "lastPublish": null, "label": "KNX" },
+    { "name": "udp", "state": "disabled", "enabled": false, "connected": false,
+      "host": null, "port": null, "lastPublish": null, "label": "UDP" },
+    { "name": "iothub", "state": "disabled", "enabled": false, "connected": false,
+      "host": null, "port": null, "lastPublish": null, "label": "IoT Hub" } ] }
 ```
+
+`state` is one of `disabled`, `not_configured`, `connecting`, `connected` and, for UDP, `on`.
 
 ## Domain model
 

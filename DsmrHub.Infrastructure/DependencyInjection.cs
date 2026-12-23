@@ -42,9 +42,12 @@ public static class DependencyInjection
                 ? ActivatorUtilities.CreateInstance<SimulatedMeterReadingSource>(sp)
                 : ActivatorUtilities.CreateInstance<SerialMeterReadingSource>(sp);
         });
+        // The source itself says whether it is connected: both sources are also the status provider.
+        services.AddSingleton<ISourceStatusProvider>(sp => (ISourceStatusProvider)sp.GetRequiredService<IMeterReadingSource>());
 
         // Sinks
-        services.AddSingleton<IIotHubDevicesService, IotHubDevicesService>();
+        services.AddSingleton<IotHubDevicesService>();
+        services.AddSingleton<IIotHubDevicesService>(sp => sp.GetRequiredService<IotHubDevicesService>());
 
         // MQTT: the handler only hands over the latest reading; the publisher owns the connection to the
         // user's broker and does all MQTT work on its own background loop.
@@ -52,12 +55,20 @@ public static class DependencyInjection
         services.AddSingleton<IMqttConnectionFactory, MqttNetConnectionFactory>();
         services.AddSingleton<MqttPublisher>();
         services.AddHostedService(sp => sp.GetRequiredService<MqttPublisher>());
-        services.AddSingleton<IOutputStatusProvider>(sp => sp.GetRequiredService<MqttPublisher>());
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, MqttMeterReadingHandler>();
         // KNX: the handler only queues values; the publisher writes them on its own background loop.
         services.AddSingleton<KnxBusPublisher>();
         services.AddHostedService(sp => sp.GetRequiredService<KnxBusPublisher>());
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, KnxMeterReadingHandler>();
+
+        // What each output says about itself to the dashboard (/api/status). The order here is the order
+        // of the pills: MQTT, KNX, UDP, IoT Hub. The UDP handler is transient and UDP has no connection,
+        // so its status is a class of its own.
+        services.AddSingleton<IOutputStatusProvider>(sp => sp.GetRequiredService<MqttPublisher>());
+        services.AddSingleton<IOutputStatusProvider>(sp => sp.GetRequiredService<KnxBusPublisher>());
+        services.AddSingleton<IOutputStatusProvider, UdpOutputStatus>();
+        services.AddSingleton<IOutputStatusProvider>(sp => sp.GetRequiredService<IotHubDevicesService>());
+
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, IotHubMeterReadingHandler>();
         services.AddTransient<INotificationHandler<MeterReadingReceived>, UdpMeterReadingHandler>();
         services.AddSingleton<INotificationHandler<MeterReadingReceived>, MeterReadingDashboardHandler>();

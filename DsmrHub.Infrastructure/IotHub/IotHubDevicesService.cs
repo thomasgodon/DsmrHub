@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Domain;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Azure.Devices.Client;
@@ -13,8 +14,11 @@ using Microsoft.Extensions.Options;
 
 namespace DsmrHub.Infrastructure.IotHub;
 
-internal sealed class IotHubDevicesService : IIotHubDevicesService
+internal sealed class IotHubDevicesService : IIotHubDevicesService, IOutputStatusProvider
 {
+    public const string OutputName = "iothub";
+    public const string OutputLabel = "IoT Hub";
+
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -22,13 +26,43 @@ internal sealed class IotHubDevicesService : IIotHubDevicesService
     };
 
     private readonly ILogger<IotHubDevicesService> _logger;
-    private readonly List<(DeviceClient Client, Stopwatch Interval, IotDevice DeviceOptions)> _deviceClients = new();
+    private readonly List<Device> _deviceClients = new();
     private readonly IotHubOptions _options;
+
+    // How many devices have a client whose last send did not fail. Written where the readings are
+    // handled, read by the dashboard's HTTP requests.
+    private volatile int _workingDevices;
 
     public IotHubDevicesService(ILogger<IotHubDevicesService> logger, IOptions<IotHubOptions> iotHubOptions)
     {
         _logger = logger;
         _options = iotHubOptions.Value;
+    }
+
+    /// <summary>
+    /// For the dashboard. The output is on when at least one device is; it is connected when every
+    /// device that is on has a client (it was provisioned) and its last send did not fail. Devices are
+    /// provisioned when the first reading arrives, so until then an enabled output is "connecting".
+    /// Says nothing about which devices: no id, no scope, no key.
+    /// </summary>
+    public OutputStatus GetStatus()
+    {
+        var enabledDevices = _options.IotDevices.Count(device => device.Enabled);
+        var connected = enabledDevices > 0 && _workingDevices >= enabledDevices;
+
+        var state = enabledDevices == 0 ? OutputStates.Disabled
+            : connected ? OutputStates.Connected
+            : OutputStates.Connecting;
+
+        return new OutputStatus(
+            OutputName,
+            state,
+            Enabled: enabledDevices > 0,
+            Connected: connected,
+            Host: null,
+            Port: null,
+            LastPublish: null,
+            Label: OutputLabel);
     }
 
     public async Task Send(MeterReading reading, CancellationToken cancellationToken)
@@ -42,14 +76,9 @@ internal sealed class IotHubDevicesService : IIotHubDevicesService
 
         var serializedResult = JsonSerializer.Serialize(reading, SerializerOptions);
 
-        foreach (var (client, interval, deviceOptions) in _deviceClients)
+        foreach (var device in _deviceClients)
         {
-            if (deviceOptions.Enabled is false)
-            {
-                return;
-            }
-
-            if (interval.Elapsed < deviceOptions.SendInterval)
+            if (device.Interval.Elapsed < device.Options.SendInterval)
             {
                 continue;
             }
@@ -62,16 +91,25 @@ internal sealed class IotHubDevicesService : IIotHubDevicesService
                     ContentType = "application/json",
                 };
 
-                await client.SendEventAsync(message, cancellationToken);
-                _logger.LogTrace("Send to device with id: {deviceId}", deviceOptions.DeviceId);
-                interval.Restart();
+                await device.Client.SendEventAsync(message, cancellationToken);
+                _logger.LogTrace("Send to device with id: {deviceId}", device.Options.DeviceId);
+                device.Interval.Restart();
+                device.LastSendFailed = false;
             }
             catch (Exception e)
             {
-                _logger.LogError(e, "Could not send message to device {deviceId}", deviceOptions.DeviceId);
+                device.LastSendFailed = true;
+                _logger.LogError(e, "Could not send message to device {deviceId}", device.Options.DeviceId);
+            }
+            finally
+            {
+                ReportWorkingDevices();
             }
         }
     }
+
+    private void ReportWorkingDevices()
+        => _workingDevices = _deviceClients.Count(device => device.LastSendFailed is false);
 
     private async Task PopulateDeviceList(CancellationToken cancellationToken)
     {
@@ -88,10 +126,19 @@ internal sealed class IotHubDevicesService : IIotHubDevicesService
                 continue;
             }
 
-            var interval = new Stopwatch();
-            interval.Start();
-            _deviceClients.Add((client, interval, optionsIotDevice));
+            _deviceClients.Add(new Device(client, optionsIotDevice));
         }
+
+        ReportWorkingDevices();
+    }
+
+    /// <summary>One provisioned device: its client, when it last sent, and whether that send worked.</summary>
+    private sealed class Device(DeviceClient client, IotDevice options)
+    {
+        public DeviceClient Client { get; } = client;
+        public IotDevice Options { get; } = options;
+        public Stopwatch Interval { get; } = Stopwatch.StartNew();
+        public bool LastSendFailed { get; set; }
     }
 
     private async Task<DeviceClient?> CreateDeviceClientAsync(IotDevice options, CancellationToken cancellationToken)

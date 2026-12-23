@@ -82,13 +82,17 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); }
     .dot.ok  { background: var(--ok);  box-shadow: 0 0 8px 0 rgba(62,207,142,.7); }
     .dot.bad { background: var(--bad); box-shadow: 0 0 8px 0 rgba(239,83,80,.7); }
-    .dot.warn { background: var(--warn); box-shadow: 0 0 8px 0 color-mix(in srgb, var(--warn) 70%, transparent); }
-    .dot.off { background: var(--off); }
+    .dot.off { background: var(--off); box-shadow: none; }
+    /* One pill for the source and one per enabled output; the wrapper itself takes no space in the row. */
+    .outputs { display: contents; }
     .output {
       display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
       background: var(--bg-elev); border: 1px solid var(--border); color: var(--text-dim); font-size: 12.5px;
     }
-    .output[hidden] { display: none; }
+    .output .name { color: var(--text); font-weight: 600; }
+    /* Switched on but not connected: the whole pill is greyed. Its word says why. */
+    .output.idle { opacity: .55; }
+    .output.idle .name { color: var(--text-dim); }
 
     .theme-toggle {
       display: inline-flex; align-items: center; justify-content: center;
@@ -172,7 +176,7 @@
         <span class="sub">Smart meter · DSMR / e-MUCS P1</span>
       </div>
       <div class="pills">
-        <span class="output" id="out-mqtt" hidden><span class="dot" id="dot-mqtt"></span><span id="label-mqtt">MQTT</span></span>
+        <span class="outputs" id="outputs"></span>
         <span class="live"><span class="dot" id="dot-live"></span><span class="stamp" id="stamp">connecting…</span></span>
         <button class="theme-toggle" id="theme-toggle" title="Toggle day/night" aria-label="Toggle day/night">🌙</button>
       </div>
@@ -440,44 +444,95 @@
       };
     }
 
-    // ---- output status (MQTT) ----
-    // Polled, not pushed with the snapshots: those only arrive with a telegram, and the pill must stay
+    // ---- source and output status ----
+    // One pill for the source (the serial port, or the simulator) and one per output that is switched
+    // on; an output that is switched off is not on the page. A pill is normal when its connection is
+    // up and greyed when it is not, and always says which in a word.
+    // Polled, not pushed with the snapshots: those only arrive with a telegram, and the pills must stay
     // right while the meter is silent.
-    const OUTPUT_STATES = {
-      disabled:       { dot: "off",  text: "disabled" },
-      not_configured: { dot: "bad",  text: "not configured" },
-      connecting:     { dot: "warn", text: "connecting…" },
-      connected:      { dot: "ok",   text: "connected" },
+    const OUTPUT_WORDS = {
+      not_configured: "not configured",
+      connecting:     "connecting…",
+      connected:      "connected",
+      on:             "on",          // an output without a connection to be up or down (UDP)
     };
 
-    function renderOutput(o) {
-      const s = OUTPUT_STATES[o.state] || { dot: "off", text: o.state };
-      $("dot-mqtt").className = "dot " + s.dot;
-      $("label-mqtt").textContent = "MQTT " + s.text;
-
-      const where = o.host ? `${o.host}:${o.port}` : "no broker configured";
+    function outputTitle(o) {
+      const where = o.host ? (o.port ? `${o.host}:${o.port}` : o.host) : "";
+      if (o.name !== "mqtt") return where;
       const last = o.lastPublish ? "last publish " + new Date(o.lastPublish).toLocaleTimeString() : "nothing published yet";
-      $("out-mqtt").title = o.enabled ? `${where} · ${last}` : "The MQTT output is switched off";
-      $("out-mqtt").hidden = false;
+      return `${where || "no broker configured"} · ${last}`;
     }
 
-    async function pollOutputs() {
+    function pillsOf(status) {
+      const pills = [];
+      if (status.source) {
+        const up = status.source.connected === true;
+        pills.push({
+          key: "source", label: status.source.name, live: up,
+          word: up ? "connected" : "not connected",
+          title: up ? "The hub holds the source of the telegrams" : "The hub does not hold the source of the telegrams; it keeps trying",
+        });
+      }
+      for (const o of status.outputs || []) {
+        if (!o.enabled) continue;
+        pills.push({
+          key: "output:" + o.name, label: o.label || o.name,
+          live: o.state === "connected" || o.state === "on",
+          word: OUTPUT_WORDS[o.state] || String(o.state),
+          title: outputTitle(o),
+        });
+      }
+      return pills;
+    }
+
+    // The pills are built when their set changes and only updated afterwards, so a tooltip that is
+    // open stays open across a poll.
+    let shownPills = [];
+    let pillKeys = null;
+    let pillParts = new Map();
+
+    function showPills(pills) {
+      const keys = pills.map(p => p.key).join("|");
+      if (keys !== pillKeys) {
+        pillParts = new Map();
+        $("outputs").replaceChildren(...pills.map(p => {
+          const box = document.createElement("span");
+          const dot = document.createElement("span");
+          const name = document.createElement("span");
+          name.className = "name";
+          const word = document.createElement("span");
+          box.append(dot, name, " ", word);
+          pillParts.set(p.key, { box, dot, name, word });
+          return box;
+        }));
+        pillKeys = keys;
+      }
+      for (const p of pills) {
+        const part = pillParts.get(p.key);
+        part.box.className = p.live ? "output" : "output idle";
+        part.dot.className = p.live ? "dot ok" : "dot off";
+        part.name.textContent = p.label;
+        part.word.textContent = p.word;
+        part.box.title = p.title;
+      }
+      shownPills = pills;
+    }
+
+    async function pollStatus() {
       try {
         const res = await fetch("/api/status", { cache: "no-store" });
         if (!res.ok) throw new Error(res.status);
-        const mqtt = ((await res.json()).outputs || []).find(o => o.name === "mqtt");
-        if (mqtt) renderOutput(mqtt);
+        showPills(pillsOf(await res.json()));
       } catch {
         // The hub itself is unreachable: do not keep showing a state that may be stale.
-        $("dot-mqtt").className = "dot off";
-        $("label-mqtt").textContent = "MQTT unknown";
-        $("out-mqtt").title = "DsmrHub is unreachable";
+        showPills(shownPills.map(p => ({ ...p, live: false, word: "unknown", title: "DsmrHub is unreachable" })));
       }
     }
 
     connect();
-    pollOutputs();
-    setInterval(pollOutputs, 3000);
+    pollStatus();
+    setInterval(pollStatus, 3000);
   </script>
 </body>
 </html>

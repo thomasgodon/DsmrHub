@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Infrastructure.Options;
 using Knx.Falcon;
 using Knx.Falcon.Configuration;
@@ -14,10 +15,14 @@ namespace DsmrHub.Infrastructure.Knx;
 /// ingestion never waits on the bus. Values are coalesced per capability in <see cref="KnxPendingValues"/>
 /// (newest wins), every write is awaited with a timeout, failed writes are retried, and a tunnel that
 /// stops confirming writes (while still reporting "connected") is torn down and reconnected.
-/// Also answers KNX read requests for the mapped group addresses.
+/// Also answers KNX read requests for the mapped group addresses, and tells the dashboard whether the
+/// tunnel is up.
 /// </summary>
-internal sealed class KnxBusPublisher : BackgroundService
+internal sealed class KnxBusPublisher : BackgroundService, IOutputStatusProvider
 {
+    public const string OutputName = "knx";
+    public const string OutputLabel = "KNX";
+
     // Our own guard: a write completes when the interface confirms the TP send (L_Data.con). A stuck
     // tunnel never confirms, so without a timeout the loop would wait forever.
     private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(2);
@@ -36,7 +41,8 @@ internal sealed class KnxBusPublisher : BackgroundService
         SingleReader = true,
     });
 
-    private KnxBus? _knxBus;
+    // Written by the loop, read by the dashboard's HTTP requests.
+    private volatile KnxBus? _knxBus;
     private int _consecutiveFailures;
 
     public KnxBusPublisher(ILogger<KnxBusPublisher> logger, IOptions<KnxOptions> options)
@@ -48,6 +54,44 @@ internal sealed class KnxBusPublisher : BackgroundService
             .Where(mapping => string.IsNullOrEmpty(mapping.Value) is false)
             .ToDictionary(mapping => mapping.Key, mapping => GroupAddress.Parse(mapping.Value));
         _capabilityByAddress = _addressByCapability.ToDictionary(pair => pair.Value, pair => pair.Key);
+    }
+
+    /// <summary>
+    /// For the dashboard. The tunnel is opened when the first value is to be written, so an enabled
+    /// output is "connecting" until the first telegram with a mapped value has come in.
+    /// </summary>
+    public OutputStatus GetStatus()
+    {
+        var hasHost = string.IsNullOrWhiteSpace(_options.Host) is false;
+        var connected = _options.Enabled && hasHost && IsBusConnected();
+
+        var state = _options.Enabled is false ? OutputStates.Disabled
+            : hasHost is false ? OutputStates.NotConfigured
+            : connected ? OutputStates.Connected
+            : OutputStates.Connecting;
+
+        return new OutputStatus(
+            OutputName,
+            state,
+            Enabled: _options.Enabled,
+            Connected: connected,
+            Host: hasHost ? _options.Host : null,
+            Port: hasHost && _options.Port > 0 ? _options.Port : null,
+            LastPublish: null,
+            Label: OutputLabel);
+    }
+
+    private bool IsBusConnected()
+    {
+        try
+        {
+            return _knxBus is { ConnectionState: BusConnectionState.Connected };
+        }
+        catch (ObjectDisposedException)
+        {
+            // The loop is tearing the tunnel down at this very moment.
+            return false;
+        }
     }
 
     /// <summary>Queues a value for the bus. Never blocks; unmapped capabilities are ignored.</summary>

@@ -24,6 +24,7 @@ namespace DsmrHub.Infrastructure.Mqtt;
 internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
 {
     public const string OutputName = "mqtt";
+    public const string OutputLabel = "MQTT";
 
     /// <summary>The loop's heartbeat: how long it sleeps when no reading wakes it.</summary>
     internal static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
@@ -126,7 +127,8 @@ internal sealed class MqttPublisher : BackgroundService, IOutputStatusProvider
         Connected: state == OutputStates.Connected,
         Host: _configuration.Host,
         Port: _configuration.Host is null ? null : _configuration.Port,
-        LastPublish: _lastStateAt);
+        LastPublish: _lastStateAt,
+        Label: OutputLabel);
 
     /// <summary>
     /// Hands the latest reading to the MQTT output. Returns at once in every connection state, never

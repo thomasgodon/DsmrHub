@@ -8,7 +8,7 @@ public static class DashboardEndpoints
     /// <summary>
     /// Serves the single-page dashboard (wwwroot/index.html), a Server-Sent Events stream that pushes
     /// the latest <see cref="DashboardSnapshot"/> JSON to connected browsers on every reading, and
-    /// <c>/api/status</c> with the state of the outputs.
+    /// <c>/api/status</c> with the state of the source and of the outputs.
     /// </summary>
     public static WebApplication MapDashboard(this WebApplication app)
     {
@@ -46,13 +46,19 @@ public static class DashboardEndpoints
             }
         });
 
-        // How the outputs are doing (today: MQTT). Asked by the page every few seconds, because snapshots
-        // only arrive with a telegram and this must stay correct while the meter is silent.
-        // Carries host and port, never a user name or a password.
-        app.MapGet("/api/status", (HttpContext context, IEnumerable<IOutputStatusProvider> outputs) =>
+        // Whether the source is connected (the serial port is open) and how every output is doing, in the
+        // order MQTT, KNX, UDP, IoT Hub. Asked by the page every few seconds, because snapshots only
+        // arrive with a telegram and this must stay correct while the meter is silent. Carries an
+        // output's host and port, never a user name, a password, a key, a device id or the serial
+        // device's path. The page shows a pill for the source and for each output that is enabled.
+        app.MapGet("/api/status", (HttpContext context, ISourceStatusProvider source, IEnumerable<IOutputStatusProvider> outputs) =>
         {
             context.Response.Headers.CacheControl = "no-store";
-            return Results.Json(new { outputs = outputs.Select(output => output.GetStatus()) });
+            return Results.Json(new
+            {
+                source = source.GetStatus(),
+                outputs = outputs.Select(output => output.GetStatus()),
+            });
         });
 
         return app;

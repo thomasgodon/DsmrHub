@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Ports;
 using System.Text;
 using DsmrHub.Application.Abstractions;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -12,10 +13,13 @@ namespace DsmrHub.Infrastructure.Dsmr;
 /// Reads raw DSMR telegrams from a serial port and forwards them to the ingestion use case.
 /// Keeps the hardware behavior of the original <c>DsmrClient</c> (event-based receive, buffering
 /// queue, receive-timeout reconnect loop) and reassembles the received chunks into complete
-/// telegrams with <see cref="TelegramFramer"/> before ingesting them.
+/// telegrams with <see cref="TelegramFramer"/> before ingesting them. Tells the dashboard whether the
+/// port is open.
 /// </summary>
-internal sealed class SerialMeterReadingSource : IMeterReadingSource
+internal sealed class SerialMeterReadingSource : IMeterReadingSource, ISourceStatusProvider
 {
+    public const string SourceName = "Serial";
+
     private readonly ILogger<SerialMeterReadingSource> _logger;
     private readonly SerialPort _serialPort;
     private readonly DsmrOptions _options;
@@ -26,6 +30,10 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource
     private readonly Stopwatch _receiveTimeoutTimer = new();
     private readonly Stopwatch _lastReceivedTimeTimer = new();
     private DateTime? _lastReceivedTime;
+
+    // Whether the port is open. Written by the read loop, read by the dashboard's HTTP requests, which
+    // must not touch the SerialPort itself while the loop opens and closes it.
+    private volatile bool _portOpen;
 
     public SerialMeterReadingSource(
         ILogger<SerialMeterReadingSource> logger,
@@ -48,6 +56,12 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource
         _lastReceivedTimeTimer.Start();
     }
 
+    /// <summary>
+    /// For the dashboard: the port is open. A meter that sends nothing is still connected, until the
+    /// receive timeout closes the port to open it again.
+    /// </summary>
+    public SourceStatus GetStatus() => new(SourceName, _portOpen);
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         while (cancellationToken.IsCancellationRequested is false)
@@ -62,12 +76,19 @@ internal sealed class SerialMeterReadingSource : IMeterReadingSource
                     }
                 };
                 _serialPort.Open();
+                _portOpen = true;
                 _logger.LogInformation("Connected on {port}", _options.ComPort);
                 await ProcessReceivedData(cancellationToken);
             }
             catch (Exception e)
             {
                 _logger.LogError(e, "{message}", e.Message);
+            }
+            finally
+            {
+                // Whatever ended the pass (the receive timeout closed the port, the adapter was pulled,
+                // the host stops): the loop no longer reads from it.
+                _portOpen = false;
             }
 
             if (cancellationToken.IsCancellationRequested) break;

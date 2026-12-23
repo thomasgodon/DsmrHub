@@ -1,4 +1,5 @@
 using DsmrHub.Application.Abstractions;
+using DsmrHub.Application.Dashboard;
 using DsmrHub.Infrastructure.Options;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -11,12 +12,17 @@ namespace DsmrHub.Infrastructure.Dsmr;
 /// <see cref="DsmrOptions.UseSimulator"/> is enabled, so every sink and the dashboard receive live,
 /// continuously-changing readings without any meter hardware.
 /// </summary>
-internal sealed class SimulatedMeterReadingSource : IMeterReadingSource
+internal sealed class SimulatedMeterReadingSource : IMeterReadingSource, ISourceStatusProvider
 {
+    public const string SourceName = "Simulator";
+
     private readonly ILogger<SimulatedMeterReadingSource> _logger;
     private readonly ITelegramIngestionService _ingestionService;
     private readonly DsmrOptions _options;
     private readonly SyntheticTelegramGenerator _generator = new();
+
+    // Written by the loop, read by the dashboard's HTTP requests.
+    private volatile bool _running;
 
     public SimulatedMeterReadingSource(
         ILogger<SimulatedMeterReadingSource> logger,
@@ -28,16 +34,27 @@ internal sealed class SimulatedMeterReadingSource : IMeterReadingSource
         _options = options.Value;
     }
 
+    /// <summary>For the dashboard: named as what it is, and connected for as long as it runs.</summary>
+    public SourceStatus GetStatus() => new(SourceName, _running);
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Simulation starting...");
 
         var interval = TimeSpan.FromSeconds(_options.SimulationRateInSeconds ?? 1);
 
-        while (!cancellationToken.IsCancellationRequested)
+        _running = true;
+        try
         {
-            await _ingestionService.IngestAsync(_generator.Next(), cancellationToken);
-            await Task.Delay(interval, cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await _ingestionService.IngestAsync(_generator.Next(), cancellationToken);
+                await Task.Delay(interval, cancellationToken);
+            }
+        }
+        finally
+        {
+            _running = false;
         }
     }
 }
